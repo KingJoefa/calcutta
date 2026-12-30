@@ -296,6 +296,9 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 					// This handles both the current lot opening and the next team being opened
 					refetchState();
 				}
+				if (msg.type === "undo_last") {
+					refetchState();
+				}
 				if (msg.type === "timer_paused" || msg.type === "timer_resumed") {
 					const payload = msg.payload as any;
 					setState((prev) => {
@@ -381,6 +384,7 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 					playerId: selectedPlayerId,
 					amountCents,
 					token: playerToken ?? undefined,
+					asHost: isHostMode || undefined,
 				}),
 			});
 

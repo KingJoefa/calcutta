@@ -629,6 +629,7 @@ const currentLotIdRef = useRef<string | null>(null);
 			{
 				playerId,
 				amountCents,
+				asHost: true,
 			},
 			{ label: "Place bid", retry: 1 },
 		);

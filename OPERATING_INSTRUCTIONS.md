@@ -97,6 +97,8 @@ The Presenter Dashboard provides:
 **Bid Rules**:
 - Bid must be ≥ current bid + minimum increment
 - Timer extends automatically if bid placed within anti-snipe window
+- Once the timer reaches 0, only the host can bid; nobody can bid while it is paused
+- Only one team can be open at a time
 - Highest bidder is displayed in real-time
 
 ### 6. Finalize Sale
@@ -120,11 +122,10 @@ The Presenter Dashboard provides:
 3. Accept winning bid when timer expires or bidding stops
 4. Repeat until all teams are sold
 
-**Undo Last Sale** (if needed):
-- Click "Undo Last Sale" button
-- Last sale is reversed
-- Team returns to "open" status
-- Can be re-sold
+**Undo Last** (if needed):
+- Each click reverses one step, newest first
+- While a team is open: removes its latest bid. Undoing the opening bid returns the team to "pending"
+- When no team is open: reverses the last sale and reopens that team with the anti-snipe time on the clock
 
 ---
 
@@ -241,7 +242,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
 3. **Timer Management**:
    - Timer starts automatically when lot opens
    - Extends automatically on bids within anti-snipe window
-   - Pause/Resume available on Presenter Dashboard (UI only, not persisted)
+   - Pause/Resume available on Presenter Dashboard; the time left is kept however long the pause
    - Host must manually accept bid when timer expires
 
 4. **Error Handling**:
