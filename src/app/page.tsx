@@ -4,7 +4,8 @@
 import { useState } from "react";
 import { AuctionTimeline } from "../components/AuctionTimeline";
 import { presenterHref } from "../lib/auctionLinks";
-import { TEAM_PRESETS, getPresetTeams } from "../lib/teamPresets";
+import { getPresetTeams } from "../lib/teamPresets";
+import { TOURNAMENTS, customKnockoutRounds, totalBasisPoints } from "../lib/tournaments";
 import styles from "./page.module.css";
 
 export default function Home() {
@@ -12,6 +13,8 @@ export default function Home() {
 	const [error, setError] = useState<string | null>(null);
 	const DEFAULT_TEAM_PRESET = "football_playoffs";
 	const [selectedPreset, setSelectedPreset] = useState<string>(DEFAULT_TEAM_PRESET);
+	const [tournament, setTournament] = useState<string>(DEFAULT_TEAM_PRESET);
+	const [shareEdits, setShareEdits] = useState<Record<string, string>>({});
 	const [showAdvanced, setShowAdvanced] = useState(false);
 	const [playersInput, setPlayersInput] = useState("");
 	const [teamsInput, setTeamsInput] = useState(() => getPresetTeams(DEFAULT_TEAM_PRESET).join("\n"));
@@ -40,12 +43,25 @@ export default function Home() {
 	const players = parseList(playersInput);
 	const teams = parseList(teamsInput);
 
-	const isValid = players.length >= 2 && teams.length >= 4;
-	const disableReason = !isValid
+	// Correcting a team name keeps the tournament's payouts; changing how many teams play does not.
+	const presetSize = getPresetTeams(tournament).length;
+	const defaultRounds =
+		presetSize > 0 && teams.length === presetSize ? TOURNAMENTS[tournament].rounds : customKnockoutRounds(teams.length);
+	const shareKey = (roundKey: string) => `${tournament}/${teams.length}/${roundKey}`;
+	const shareOf = (round: (typeof defaultRounds)[number]) =>
+		shareEdits[shareKey(round.key)] ?? String(round.basisPoints / 100);
+	const payoutRounds = defaultRounds.map((round) => ({ ...round, basisPoints: Math.round(Number(shareOf(round)) * 100) }));
+	const payoutTotal = totalBasisPoints(payoutRounds) / 100;
+	const payoutsValid = payoutTotal === 100 && payoutRounds.every((round) => round.basisPoints >= 0);
+
+	const isValid = players.length >= 2 && teams.length >= 4 && payoutsValid;
+	const disableReason = players.length < 2 || teams.length < 4
 		? `Add at least ${players.length < 2 ? "2 players" : ""}${
 				players.length < 2 && teams.length < 4 ? " and " : ""
 			}${teams.length < 4 ? "4 teams" : ""}`
-		: null;
+		: !payoutsValid
+			? "Payouts must add up to 100%"
+			: null;
 
 	const buyInValue = Number(buyIn) || 0;
 	const potPreview = players.length > 0 ? buyInValue * players.length : null;
@@ -154,12 +170,7 @@ export default function Home() {
 										data.get("antiSnipeExtensionSeconds") || antiSnipeExtensionSeconds,
 									),
 									intermissionSeconds: intermission,
-									roundAllocations: {
-										wildcard: 0.04,
-										divisional: 0.06,
-										conference: 0.12,
-										superbowl: 0.28,
-									},
+									roundAllocations: payoutRounds,
 									payoutBasis: "total_pot",
 									includeAnteInPot: true,
 								},
@@ -176,13 +187,12 @@ export default function Home() {
 
 							if (!response.ok) {
 								const errorMsg = res.error || "Failed to create event";
-								const details = res.details ? `\n\nDetails: ${res.details}` : "";
-								throw new Error(errorMsg + details);
+								throw new Error(errorMsg);
 							}
 
 							if (res.eventId && res.hostToken) {
 								// Redirect to presenter dashboard which has all host controls
-								window.location.href = presenterHref(res.eventId, res.hostToken);
+								window.location.assign(presenterHref(res.eventId, res.hostToken));
 							} else {
 								throw new Error("No event ID returned");
 							}
@@ -210,6 +220,7 @@ export default function Home() {
 											const teams = getPresetTeams("college_football");
 											setTeamsInput(teams.join("\n"));
 											setSelectedPreset("college_football");
+											setTournament("college_football");
 										}}
 										className={`${styles.presetButton} ${selectedPreset === "college_football" ? styles.presetActive : ""}`}
 									>
@@ -221,6 +232,7 @@ export default function Home() {
 											const teams = getPresetTeams("world_cup");
 											setTeamsInput(teams.join("\n"));
 											setSelectedPreset("world_cup");
+											setTournament("world_cup");
 										}}
 										className={`${styles.presetButton} ${selectedPreset === "world_cup" ? styles.presetActive : ""}`}
 									>
@@ -232,6 +244,7 @@ export default function Home() {
 											const teams = getPresetTeams("football_playoffs");
 											setTeamsInput(teams.join("\n"));
 											setSelectedPreset("football_playoffs");
+											setTournament("football_playoffs");
 										}}
 										className={`${styles.presetButton} ${selectedPreset === "football_playoffs" ? styles.presetActive : ""}`}
 									>
@@ -412,6 +425,35 @@ export default function Home() {
 								{showAdvanced ? "▲ Hide advanced options" : "▼ Advanced options"}
 							</button>
 						</div>
+
+						<fieldset className={styles.section} style={{ border: "none", padding: 0, margin: 0 }}>
+							<legend className={styles.label}>Payouts: share of the pot for each winning team</legend>
+							<div className={styles.fieldsGrid}>
+								{payoutRounds.map((round) => (
+									<div key={round.key} className={styles.field}>
+										<label htmlFor={`share-${round.key}`} className={styles.label}>
+											{round.label} ({round.winners} {round.winners === 1 ? "winner" : "winners"}) %
+										</label>
+										<input
+											id={`share-${round.key}`}
+											type="number"
+											step="0.01"
+											min="0"
+											max="100"
+											className={styles.input}
+											value={shareOf(round)}
+											onInput={(e) => {
+												const { value } = e.currentTarget;
+												setShareEdits((prev) => ({ ...prev, [shareKey(round.key)]: value }));
+											}}
+										/>
+									</div>
+								))}
+							</div>
+							<span className={styles.helperText} role="status">
+								{teams.length < 2 ? "Add teams to set payouts." : `Total paid out: ${payoutTotal}% of the pot${payoutsValid ? "" : " (must be 100%)"}`}
+							</span>
+						</fieldset>
 
 						<div className={styles.rulesSummary}>
 							Rules summary: Timer {auctionTimerSeconds || "—"}s • Break {intermissionSeconds || "—"}s • Min increment ${minIncrementDollars || "—"} • Anti-snipe {antiSnipeExtensionSeconds || "—"}s

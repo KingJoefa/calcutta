@@ -1,3 +1,5 @@
+> **Historical, from January 2026.** It no longer describes the app. See [README.md](./README.md).
+
 # Load Test Report - Calcutta Auction App
 
 **Test Date:** January 9, 2026

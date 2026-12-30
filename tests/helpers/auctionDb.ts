@@ -2,11 +2,11 @@
  * In-memory stand-in for the Prisma calls the auction endpoints make.
  *
  * Every call yields to the event loop, so unlocked read-then-write code interleaves the way it
- * does against Postgres. `SELECT ... FOR [NO KEY] UPDATE` inside a transaction takes a per-row
- * lock that is held until that transaction ends. Not modelled: rollback of a failed transaction.
+ * does against Postgres. The event version UPDATE inside a transaction takes a per-row lock that
+ * is held until that transaction ends. Not modelled: rollback of a failed transaction.
  */
 type Row = Record<string, any>;
-const TABLES = ["event", "ruleSet", "player", "team", "lot", "bid", "sale", "ledgerEntry"] as const;
+const TABLES = ["event", "ruleSet", "player", "team", "lot", "bid", "sale", "ledgerEntry", "teamResult"] as const;
 type Table = (typeof TABLES)[number];
 
 const yieldToOthers = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -16,6 +16,7 @@ function matches(row: Row, where: Row = {}): boolean {
 		if (cond === null || typeof cond !== "object") return row[key] === cond;
 		if ("not" in cond) return row[key] !== cond.not;
 		if ("gt" in cond) return row[key] > cond.gt;
+		if ("in" in cond) return cond.in.includes(row[key]);
 		throw new Error(`auctionDb: unsupported filter on ${key}`);
 	});
 }
@@ -131,8 +132,8 @@ export function createAuctionDb() {
 	const $transaction = async (fn: (tx: any) => Promise<unknown>) => {
 		const held = new Map<string, () => void>();
 		const $queryRaw = async (sql: TemplateStringsArray, id: string) => {
-			const table = /FROM "(\w+)"[\s\S]*FOR (?:NO KEY )?UPDATE/.exec(sql.join("?"))?.[1];
-			if (!table) throw new Error("auctionDb: only row-lock queries are supported");
+			const table = /UPDATE "(\w+)" SET "version" = "version" \+ 1/.exec(sql.join("?"))?.[1];
+			if (!table) throw new Error("auctionDb: only the version update is supported");
 			const key = `${table}:${id}`;
 			if (!held.has(key)) {
 				const previous = locks.get(key);
@@ -141,6 +142,7 @@ export function createAuctionDb() {
 			}
 			await yieldToOthers();
 			const row = byId((table[0].toLowerCase() + table.slice(1)) as Table, id);
+			if (row) row.version = (row.version ?? 0) + 1;
 			return row ? [{ id: row.id }] : [];
 		};
 		try {

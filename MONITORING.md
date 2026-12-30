@@ -82,9 +82,9 @@ Watch for:
 - Too many concurrent requests
 
 **Solutions:**
-1. Check database connection in `.env` (should NOT have `connection_limit=1`)
+1. Check database connection in `.env` (see [DEPLOY_TO_VERCEL.md](./DEPLOY_TO_VERCEL.md))
 2. Upgrade to Vercel Pro for better cold start performance
-3. Reduce polling frequency in `wsClient.ts`
+3. Raise `POLL_INTERVAL_MS` in `src/client/auctionFeed.ts`
 
 ### 429 Rate Limit Errors
 
@@ -108,9 +108,9 @@ Watch for:
 
 ### If Staying on Free Tier
 
-1. **Reduce polling frequency** in `src/client/wsClient.ts`:
+1. **Reduce polling frequency** in `src/client/auctionFeed.ts`:
    ```typescript
-   const POLL_INTERVAL = 1500; // Change from 750 to 1500ms
+   export const POLL_INTERVAL_MS = 1_500; // Change from 750 to 1500ms
    ```
 
 2. **Limit concurrent events**: Only test 1-2 events per month
@@ -121,7 +121,7 @@ Watch for:
 
 - No changes needed
 - Monitor for 100+ concurrent users (may need Supabase upgrade)
-- Consider WebSocket implementation for very large events (50+ users)
+- Consider Supabase Realtime for very large events (50+ users)
 
 ## Exporting Data for Analysis
 

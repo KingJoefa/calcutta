@@ -114,7 +114,7 @@ class MonitoringService {
     try {
       localStorage.setItem('monitoring_metrics', JSON.stringify(this.metrics.slice(-20)));
       localStorage.setItem('monitoring_errors', JSON.stringify(this.errors.slice(-10)));
-    } catch (err) {
+    } catch {
       // Ignore localStorage errors
     }
   }
@@ -131,7 +131,7 @@ class MonitoringService {
       if (errorsData) {
         this.errors = JSON.parse(errorsData);
       }
-    } catch (err) {
+    } catch {
       // Ignore localStorage errors
     }
   }
@@ -143,7 +143,7 @@ class MonitoringService {
     try {
       localStorage.removeItem('monitoring_metrics');
       localStorage.removeItem('monitoring_errors');
-    } catch (err) {
+    } catch {
       // Ignore
     }
   }

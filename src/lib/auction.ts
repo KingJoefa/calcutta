@@ -1,34 +1,26 @@
 import type { Prisma } from "../generated/prisma";
 import { prisma } from "@/lib/prisma";
 import { computeAntiSnipeExtension } from "@/lib/antiSnipe";
+import { AuctionError } from "@/lib/auctionError";
 import { HOST_REQUIRED } from "@/lib/hostAccess";
 import { validateHostToken, validatePlayerToken } from "@/lib/playerToken";
 import { shuffleDeterministic } from "@/lib/rng";
+import { requireTeams, teamKey } from "@/lib/teamInput";
 
 /**
  * The rules for running an auction: set the order, open, bid, pause/resume, sell, undo.
  *
  * Every action locks its event's row first and only then reads the state it decides on, so
- * actions within one auction happen strictly one after another. Do not change a lot, bid or sale
+ * actions within one auction happen strictly one after another. Locking also raises the event's
+ * version, which is how screens notice the change; a refused action rolls that back. Do not change a lot, bid or sale
  * during a live auction outside this module, and do not decide anything from data read before the lock.
  * Access is checked before the lock: tokens depend only on ids that never change.
  */
 
-type Tx = Prisma.TransactionClient;
+export type Tx = Prisma.TransactionClient;
 
 /** Largest value a Postgres INTEGER column can hold. */
 const MAX_CENTS = 2_147_483_647;
-
-/** A request the auction rules turn down. The message is safe to show to users. */
-export class AuctionError extends Error {
-	constructor(
-		message: string,
-		readonly status: 400 | 403 | 404 = 400,
-	) {
-		super(message);
-		this.name = "AuctionError";
-	}
-}
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const secondsFrom = (ms: number, seconds: number) => new Date(ms + seconds * 1000);
@@ -46,14 +38,14 @@ function requireCents(value: unknown): number {
 	return value;
 }
 
-/** NO KEY UPDATE still lets unrelated inserts that reference the event go ahead. */
-async function lockEvent(tx: Tx, eventId: string): Promise<boolean> {
+/** Updating the row holds its lock until the transaction ends. */
+export async function lockEvent(tx: Tx, eventId: string): Promise<boolean> {
 	const rows = await tx.$queryRaw<Array<{ id: string }>>`
-		SELECT "id" FROM "Event" WHERE "id" = ${eventId} FOR NO KEY UPDATE`;
+		UPDATE "Event" SET "version" = "version" + 1 WHERE "id" = ${eventId} RETURNING "id"`;
 	return rows.length > 0;
 }
 
-function requireHost(eventId: string, hostToken: string | null) {
+export function requireHost(eventId: string, hostToken: string | null) {
 	if (!validateHostToken({ eventId, token: hostToken })) throw new AuctionError(HOST_REQUIRED, 403);
 }
 
@@ -350,26 +342,9 @@ async function requireLockedEvent(tx: Tx, eventId: string) {
 	return event;
 }
 
-async function appendLots(tx: Tx, eventId: string, teams: Array<{ id: string }>, seed: string, firstIndex: number) {
+export async function appendLots(tx: Tx, eventId: string, teams: Array<{ id: string }>, seed: string, firstIndex: number) {
 	const shuffled = shuffleDeterministic(teams, seed);
 	await tx.lot.createMany({
 		data: shuffled.map((team, i) => ({ eventId, teamId: team.id, orderIndex: firstIndex + i })),
-	});
-}
-
-type TeamInput = { name: string; seed: number | null; region: string | null; bracket: string | null };
-
-const teamKey = ({ name, seed, region, bracket }: TeamInput) =>
-	JSON.stringify([name, seed, region, bracket]).toLowerCase();
-
-function requireTeams(input: unknown): TeamInput[] {
-	if (!Array.isArray(input) || input.length === 0) throw new AuctionError("No teams");
-	const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
-	return input.map((team) => {
-		const name = text(team?.name);
-		if (!name) throw new AuctionError("Every team needs a name");
-		const seed = team.seed ?? null;
-		if (seed !== null && !Number.isInteger(seed)) throw new AuctionError(`Seed for ${name} must be a whole number`);
-		return { name, seed, region: text(team.region) || null, bracket: text(team.bracket) || null };
 	});
 }

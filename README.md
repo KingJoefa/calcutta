@@ -1,6 +1,6 @@
 # Football Calcutta Style Auction
 
-A real-time Football Calcutta Style auction web application built with Next.js 16, PostgreSQL, and WebSockets.
+A real-time Football Calcutta Style auction web application built with Next.js 16 and PostgreSQL.
 
 ## Quick Start
 
@@ -12,7 +12,7 @@ A real-time Football Calcutta Style auction web application built with Next.js 1
 2. **Setup database**:
    ```bash
    npm run prisma:generate  # Generate Prisma client
-   npx prisma db push        # Create database tables
+   npx prisma migrate deploy # Create database tables
    ```
 
 3. **Run development server**:
@@ -22,13 +22,24 @@ A real-time Football Calcutta Style auction web application built with Next.js 1
 
 4. **Open**: [http://localhost:3000](http://localhost:3000)
 
-## Project Status
+## Guides
 
-📋 **See [PROJECT_STATUS.md](./PROJECT_STATUS.md) for detailed status, features, and updates.**
+- [Running an auction](./OPERATING_INSTRUCTIONS.md)
+- [Deploying, and upgrading an existing database](./DEPLOY_TO_VERCEL.md)
+
+## How it works
+
+- `src/lib/auction.ts` holds every rule for a live auction. Each action updates the event's row first, which locks it and raises its `version`, so actions happen strictly one after another.
+- Screens poll `/api/events/[eventId]/state?v=N` and get an empty 204 unless something changed (`src/client/auctionFeed.ts`). This works on serverless hosting, so there is no WebSocket server.
+- Payouts are worked out from the sales, the payout percentages and the results the host enters. They are never stored (`src/lib/settlement.ts`).
+- Schema changes need a migration: `npx prisma migrate dev --name <change>`.
+
+Before pushing, run `npm run lint`, `npm run typecheck`, `npm test` and `npm run build`. CI runs the same checks.
 
 ## Key Features
 
-- ✅ Real-time auction management with WebSocket updates
+- ✅ Live auction updates on every screen
+- ✅ Payout percentages per tournament, results entry and final balances
 - ✅ Two-view architecture: Presenter Dashboard (host/admin) and Audience View (public bidding)
 - ✅ Dark command center dashboard with unified host controls
 - ✅ Clean, mobile-responsive audience view
@@ -40,15 +51,15 @@ A real-time Football Calcutta Style auction web application built with Next.js 1
 
 - **Home** (`/`) - Create new auction events
 - **Presenter Dashboard** (`/presenter/[eventId]?hostKey=...`) - Unified host/admin control center (team import, auction management, timer controls). Opens only with the event's private host link
+- **Results** (`/host/[eventId]/results`) - Sales, payouts and balances. The host also enters tournament results and can change payouts here
 - **Audience View** (`/audience/[eventId]`) - View-only for anyone; players bid through their personal invite link
 
 Host and invite links are signed with `PLAYER_TOKEN_SECRET`, which is required in production. To get the host link for an existing event, run `npm run host-link -- <eventId> <site address>` with the same secret the site uses.
 
 ## Tech Stack
 
-- Next.js 16.0.1 (App Router)
+- Next.js 16 (App Router)
 - PostgreSQL + Prisma ORM
-- WebSocket (real-time updates)
 - TypeScript
 
 ## Learn More

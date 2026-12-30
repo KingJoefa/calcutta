@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo } from "react";
 import type { ResultsSummary, OwnerBreakdown, TopSale } from "../lib/results";
+import type { settleEvent } from "../lib/settlement";
 import { AuctionTimeline } from "./AuctionTimeline";
+import { PayoutEditor } from "./PayoutEditor";
+import { ResultsEntry, SettlementTable } from "./Settlement";
 
 type ResultsDashboardProps = {
 	auctionHref: string;
@@ -12,7 +14,10 @@ type ResultsDashboardProps = {
 	summary: ResultsSummary;
 	owners: OwnerBreakdown[];
 	topSales: TopSale[];
-	roundAllocations: Record<string, number>;
+	hostToken: string | null;
+	settlement: ReturnType<typeof settleEvent>;
+	playerNames: Record<string, string>;
+	teams: Array<{ id: string; name: string }>;
 	allTeams: Array<{ teamName: string; ownerName: string | null; priceCents: number | null }>;
 };
 
@@ -25,14 +30,12 @@ export function ResultsDashboard(props: ResultsDashboardProps) {
 		summary,
 		owners,
 		topSales,
-		roundAllocations,
+		hostToken,
+		settlement,
+		playerNames,
+		teams,
 		allTeams,
 	} = props;
-
-	const allocationEntries = useMemo(
-		() => Object.entries(roundAllocations ?? {}),
-		[roundAllocations],
-	);
 
 	const currency = (cents: number | null | undefined) =>
 		cents === null || cents === undefined ? "—" : `$${(cents / 100).toFixed(2)}`;
@@ -80,11 +83,45 @@ export function ResultsDashboard(props: ResultsDashboardProps) {
 						marginBottom: "24px",
 					}}
 				>
-					<StatCard label="Total Pot (Winning Bids)" value={currency(summary.potCents)} accent="#22c55e" />
+					<StatCard label={summary.potCents > summary.totalSalesCents ? "Total Pot (Sales + Buy-ins)" : "Total Pot (Sales)"} value={currency(summary.potCents)} accent="#22c55e" />
 					<StatCard label="All Bids (Sum)" value={currency(summary.allBidsCents)} accent="#f59e0b" />
 					<StatCard label="Teams Sold" value={`${summary.soldCount}/${summary.totalTeams}`} accent="#60a5fa" />
 					<StatCard label="Average Price" value={currency(summary.avgSaleCents)} accent="#f59e0b" />
 					<StatCard label="High / Low" value={`${currency(summary.maxSaleCents)} / ${currency(summary.minSaleCents)}`} accent="#a855f7" />
+				</div>
+
+				<div style={{ display: "grid", gap: "16px", marginBottom: "16px" }}>
+					<Panel title="Payouts" subtitle="A positive balance is owed to the player; a negative one is owed to the pot">
+						<SettlementTable
+							players={settlement.players}
+							names={playerNames}
+							paidCents={settlement.paidCents}
+							remainingCents={settlement.remainingCents}
+						/>
+					</Panel>
+					{hostToken && Object.keys(settlement.wins).length === 0 && (
+						<Panel title="Change Payouts" subtitle="Share of the pot for each winning team. Locked once results are saved">
+							<PayoutEditor
+								eventId={eventId}
+								hostToken={hostToken}
+								teamCount={teams.length}
+								savedRounds={settlement.rounds}
+								reloadHref={resultsHref}
+							/>
+						</Panel>
+					)}
+					{hostToken && settlement.rounds.length > 0 && (
+						<Panel title="Tournament Results" subtitle="Tick every round each team won, then save to update the payouts">
+							<ResultsEntry
+								eventId={eventId}
+								hostToken={hostToken}
+								teams={teams}
+								rounds={settlement.rounds}
+								savedWins={settlement.wins}
+								reloadHref={resultsHref}
+							/>
+						</Panel>
+					)}
 				</div>
 
 				<div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "16px", marginBottom: "16px" }}>
@@ -117,19 +154,19 @@ export function ResultsDashboard(props: ResultsDashboardProps) {
 					</Panel>
 
 					{/* Payout allocation */}
-					<Panel title="Payout Allocation" subtitle="Round percentages">
-						{allocationEntries.length === 0 && <EmptyState text="No payout configuration" />}
+					<Panel title="Payout Allocation" subtitle="Share of the pot for each winning team">
+						{settlement.rounds.length === 0 && <EmptyState text="No payout configuration" />}
 						<div style={{ display: "grid", gap: "12px" }}>
-							{allocationEntries.map(([round, pct]) => (
-								<div key={round} style={{ display: "grid", gap: "6px" }}>
+							{settlement.rounds.map(({ key, label, winners, basisPoints }) => (
+								<div key={key} style={{ display: "grid", gap: "6px" }}>
 									<div style={{ display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
-										<span style={{ textTransform: "capitalize" }}>{round}</span>
-										<span>{(pct * 100).toFixed(1)}%</span>
+										<span>{label}{winners !== null && <span style={{ color: "#9ca3af", fontWeight: 400 }}> · {winners} {winners === 1 ? "winner" : "winners"}</span>}</span>
+										<span>{(basisPoints / 100).toFixed(2)}%</span>
 									</div>
 									<div style={{ height: "10px", borderRadius: "999px", background: "#1f2937" }}>
 										<div
 											style={{
-												width: `${Math.min(100, Math.max(0, pct * 100))}%`,
+												width: `${Math.min(100, basisPoints / 100)}%`,
 												height: "10px",
 												borderRadius: "999px",
 												background: "linear-gradient(135deg, #3b82f6, #22c55e)",

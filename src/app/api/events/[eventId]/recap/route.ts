@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { settleEvent } from "@/lib/settlement";
 import { stringify } from "csv-stringify/sync";
 
 export const dynamic = "force-dynamic";
@@ -10,7 +11,7 @@ export async function GET(
 ) {
 	try {
 		const { eventId } = await params;
-		const [players, sales, ledger, bids] = await Promise.all([
+		const [players, sales, ledger, bids, ruleSet, teamResults] = await Promise.all([
 			prisma.player.findMany({ where: { eventId } }),
 			prisma.sale.findMany({
 				where: { eventId },
@@ -26,7 +27,11 @@ export async function GET(
 				},
 				orderBy: { createdAt: "asc" },
 			}),
+			prisma.ruleSet.findUnique({ where: { eventId } }),
+			prisma.teamResult.findMany({ where: { eventId } }),
 		]);
+		const settlement = settleEvent({ ruleSet, sales, ledger, teamResults });
+		const settled = new Map(settlement.players.map((p) => [p.playerId, p]));
 
 		const purchasesByPlayer: Record<string, number> = {};
 		const anteByPlayer: Record<string, number> = {};
@@ -58,6 +63,8 @@ export async function GET(
 				"Total Spent": totalSpent.toFixed(2),
 				"Ante Paid": antePaid.toFixed(2),
 				"Net Amount Owed": netOwed.toFixed(2),
+				Winnings: ((settled.get(p.id)?.winningsCents ?? 0) / 100).toFixed(2),
+				"Final Balance": ((settled.get(p.id)?.netCents ?? 0) / 100).toFixed(2),
 			};
 		});
 
