@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-const { db, broadcast } = await vi.hoisted(async () => {
+const { db } = await vi.hoisted(async () => {
 	const { createAuctionDb } = await import("./helpers/auctionDb");
-	return { db: createAuctionDb(), broadcast: vi.fn() };
+	return { db: createAuctionDb() };
 });
 vi.mock("@/lib/prisma", () => ({ prisma: db.prisma }));
-vi.mock("@/server/wsServer", () => ({ getWsServer: () => ({ broadcast }) }));
 
 import { POST as openRoute } from "../src/app/api/lots/[lotId]/open/route";
 import { POST as bidRoute } from "../src/app/api/lots/[lotId]/bid/route";
@@ -53,7 +52,6 @@ beforeEach(async () => {
 	vi.useFakeTimers({ toFake: ["Date"], now: START });
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	db.reset();
-	broadcast.mockReset();
 	await db.prisma.event.create({ data: { id: "e1", name: "Night", status: "draft" } });
 	await db.prisma.event.create({ data: { id: "e2", name: "Other", status: "draft" } });
 	await db.prisma.ruleSet.create({
@@ -170,13 +168,6 @@ describe("bid", () => {
 		const bad = new NextRequest("http://localhost/api", { method: "POST", body: "nope" });
 		expect((await bidRoute(bad, lotParams("l1"))).status).toBe(400);
 	});
-
-	it("still succeeds when the realtime broadcast fails", async () => {
-		broadcast.mockImplementation(() => {
-			throw new Error("socket down");
-		});
-		expect((await bid("l1", "ben", 1500)).status).toBe(200);
-	});
 });
 
 describe("pause", () => {
@@ -281,5 +272,20 @@ describe("undo", () => {
 		const results = await Promise.all([undo(), undo()]);
 		expect(results.map((r) => r.status)).toEqual([200, 200]);
 		expect(lot("l1")).toMatchObject({ currentBidCents: 1000, highBidderId: "ann" });
+	});
+});
+
+describe("event version", () => {
+	it("goes up with every action, so polling screens see it", async () => {
+		const version = () => db.data.event.find((e) => e.id === "e1")!.version ?? 0;
+		const actions = [
+			() => open("l1", "ann", 1000), () => bid("l1", "ben", 1500), () => pause("l1"), () => pause("l1"),
+			() => accept("l1"), () => undo(),
+		];
+		for (const act of actions) {
+			const before = version();
+			expect((await act()).status).toBe(200);
+			expect(version()).toBeGreaterThan(before);
+		}
 	});
 });

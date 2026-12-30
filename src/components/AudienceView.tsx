@@ -2,41 +2,11 @@
 
 import { useEffect, useState, useRef } from "react";
 import { useSearchParams } from "next/navigation";
-import { connectWs, type Message, type ConnectionStatus } from "../client/wsClient";
+import { useAuction } from "../client/useAuction";
+import type { AuctionState } from "../server/auctionState";
 import { AuctionTimeline } from "./AuctionTimeline";
 import { audienceHref, hostAudienceHref, resolveBidderId, resultsHref } from "../lib/auctionLinks";
 import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
-
-type Team = { id: string; name: string; seed?: number | null; region?: string | null; bracket?: string | null };
-type Lot = {
-	id: string;
-	orderIndex: number;
-	status: "pending" | "open" | "sold";
-	currentBidCents: number;
-	highBidderId: string | null;
-	openedAt: string | null;
-	closesAt: string | null;
-	pausedAt: string | null;
-	pauseDurationSeconds: number;
-	team: Team;
-};
-
-type SoldLot = {
-	lotId: string;
-	teamName: string;
-	playerId: string;
-	playerName: string;
-	amountCents: number;
-	soldAt: string;
-};
-
-type AuctionState = {
-	event: { id: string; name: string; status: string };
-	ruleSet: { minIncrementCents: number; intermissionSeconds: number } | null;
-	currentLot: Lot | null;
-	players: Array<{ id: string; name: string }>;
-	soldLots?: SoldLot[];
-};
 
 export function AudienceView({
 	eventId,
@@ -47,9 +17,7 @@ export function AudienceView({
 	hostToken: string | null;
 	initialState: AuctionState;
 }) {
-	const [state, setState] = useState<AuctionState>(initialState);
 	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
-	const [refreshCountdown, setRefreshCountdown] = useState<number | null>(null);
 	const [isMobile, setIsMobile] = useState(false);
 	const [selectedPlayerId, setSelectedPlayerId] = useState<string>("");
 	const [lockedPlayerId, setLockedPlayerId] = useState<string | null>(null);
@@ -58,14 +26,21 @@ export function AudienceView({
 	const [bidAmount, setBidAmount] = useState<string>("");
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [bidAnimation, setBidAnimation] = useState<{ playerName: string; amountCents: number } | null>(null);
-	const [previousBidAmount, setPreviousBidAmount] = useState<number>(initialState.currentLot?.currentBidCents ?? 0);
-	const [wsStatus, setWsStatus] = useState<ConnectionStatus>("connecting");
-	const wsConnectionRef = useRef<ReturnType<typeof connectWs> | null>(null);
 	const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-	const refreshCountdownRef = useRef<NodeJS.Timeout | null>(null);
 	const buzzerPlayedRef = useRef<boolean>(false);
 	const warningPlayedRef = useRef<boolean>(false);
 	const currentLotIdRef = useRef<string | null>(null);
+	const { state, status, secondsUntilNext } = useAuction(eventId, initialState, (message) => {
+		if (message.type === "bid_placed") {
+			setBidAnimation({ playerName: message.playerName, amountCents: message.amountCents });
+			setTimeout(() => setBidAnimation(null), 2000);
+		}
+		if (message.type === "lot_sold") {
+			setBidAmount("");
+			setSelectedPlayerId("");
+		}
+	});
+	const currentLot = state.currentLot;
 	const searchParams = useSearchParams();
 	const isHostMode = hostToken !== null;
 	const bidderId = resolveBidderId(lockedPlayerId, selectedPlayerId);
@@ -98,7 +73,7 @@ export function AudienceView({
 			buzzerPlayedRef.current = false;
 			warningPlayedRef.current = false;
 		}
-	}, [state.currentLot?.id]);
+	}, [currentLot?.id]);
 
 	// Mobile-only UI helpers (do not change desktop behavior)
 	useEffect(() => {
@@ -107,41 +82,13 @@ export function AudienceView({
 		const update = () => setIsMobile(mq.matches);
 		update();
 		if (mq.addEventListener) mq.addEventListener("change", update);
-		// eslint-disable-next-line deprecation/deprecation
 		else mq.addListener(update);
 		return () => {
 			if (mq.removeEventListener) mq.removeEventListener("change", update);
-			// eslint-disable-next-line deprecation/deprecation
 			else mq.removeListener(update);
 		};
 	}, []);
 
-	// Function to refetch state from API
-	const refetchState = async () => {
-		try {
-			const res = await fetch(`/api/events/${eventId}/state`);
-			if (res.ok) {
-				const newState = await res.json();
-				setState({
-					event: newState.event,
-					ruleSet: newState.ruleSet,
-					currentLot: newState.currentLot,
-					players: newState.players,
-					soldLots: newState.soldLots ?? [],
-				});
-				// Clear refresh countdown when state is refreshed
-				setRefreshCountdown(null);
-				if (refreshCountdownRef.current) {
-					clearInterval(refreshCountdownRef.current);
-					refreshCountdownRef.current = null;
-				}
-			}
-		} catch (err) {
-			console.error("Failed to refetch state:", err);
-		}
-	};
-
-	const currentLot = state.currentLot;
 	const minBid = currentLot
 		? (currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100)) / 100
 		: 0;
@@ -225,124 +172,6 @@ export function AudienceView({
 		};
 	}, [currentLot?.closesAt, currentLot?.status, currentLot?.pausedAt]);
 
-	// WebSocket connection with reconnection
-	useEffect(() => {
-		fetch("/api/ws").finally(() => {
-			wsConnectionRef.current = connectWs(
-				eventId,
-				(msg: Message) => {
-				if (msg.type === "bid_placed") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						if (!prev.currentLot || prev.currentLot.id !== payload.lotId) {
-							return prev;
-						}
-						
-						// Trigger animation for new bid
-						const playerName = prev.players.find((p) => p.id === payload.playerId)?.name ?? "Unknown";
-						setBidAnimation({ playerName, amountCents: payload.amountCents });
-						setPreviousBidAmount(prev.currentLot.currentBidCents);
-						
-						// Clear animation after 2 seconds
-						setTimeout(() => setBidAnimation(null), 2000);
-						
-						return {
-							...prev,
-							currentLot: {
-								...prev.currentLot,
-								currentBidCents: payload.amountCents,
-								highBidderId: payload.playerId,
-								closesAt: payload.closesAt ?? prev.currentLot.closesAt,
-							},
-						};
-					});
-				}
-				if (msg.type === "lot_sold") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						if (!prev.currentLot) {
-							return prev;
-						}
-						return {
-							...prev,
-							currentLot: { ...prev.currentLot, status: "sold" },
-						};
-					});
-					// Clear bid input when team is sold
-					setBidAmount("");
-					setSelectedPlayerId("");
-					
-					// Clear any existing countdown
-					if (refreshCountdownRef.current) {
-						clearInterval(refreshCountdownRef.current);
-					}
-					
-					// Start intermission countdown before auto-refreshing (defaults to 30s)
-					setRefreshCountdown(state.ruleSet?.intermissionSeconds ?? 30);
-					refreshCountdownRef.current = setInterval(() => {
-						setRefreshCountdown((prev) => {
-							if (prev === null || prev <= 1) {
-								if (refreshCountdownRef.current) {
-									clearInterval(refreshCountdownRef.current);
-									refreshCountdownRef.current = null;
-								}
-								// Refetch after countdown completes
-								setTimeout(() => {
-									refetchState();
-								}, 500);
-								return null;
-							}
-							return prev - 1;
-						});
-					}, 1000);
-				}
-				if (msg.type === "lot_opened") {
-					const payload = msg.payload as any;
-					// Clear countdown if host manually opens next team
-					if (refreshCountdownRef.current) {
-						clearInterval(refreshCountdownRef.current);
-						refreshCountdownRef.current = null;
-					}
-					setRefreshCountdown(null);
-					// Always refetch state when a lot opens to ensure we have the latest data
-					// This handles both the current lot opening and the next team being opened
-					refetchState();
-				}
-				if (msg.type === "undo_last") {
-					refetchState();
-				}
-				if (msg.type === "timer_paused" || msg.type === "timer_resumed") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						if (!prev.currentLot || prev.currentLot.id !== payload.lotId) {
-							return prev;
-						}
-						return {
-							...prev,
-							currentLot: {
-								...prev.currentLot,
-								pausedAt: payload.pausedAt,
-								closesAt: payload.closesAt ?? prev.currentLot.closesAt,
-								pauseDurationSeconds: payload.pauseDurationSeconds ?? prev.currentLot.pauseDurationSeconds,
-							},
-						};
-					});
-				}
-				},
-				(status: ConnectionStatus) => {
-					setWsStatus(status);
-				},
-			);
-
-			return () => {
-				wsConnectionRef.current?.close();
-				if (refreshCountdownRef.current) {
-					clearInterval(refreshCountdownRef.current);
-				}
-			};
-		});
-	}, [eventId]);
-
 	// Invite link token validation and locking
 	useEffect(() => {
 		const player = searchParams.get("player");
@@ -408,7 +237,7 @@ export function AudienceView({
 			} else {
 				setBidAmount("");
 			}
-		} catch (err) {
+		} catch {
 			alert("Failed to place bid");
 		} finally {
 			setIsSubmitting(false);
@@ -512,6 +341,11 @@ export function AudienceView({
 					}
 				`
 			}} />
+			{status === "reconnecting" && (
+				<div role="status" style={{ padding: "10px 16px", backgroundColor: "#f59e0b", color: "#000", textAlign: "center", fontWeight: 600 }}>
+					Reconnecting...
+				</div>
+			)}
 			{/* Bid Animation Overlay */}
 				{bidAnimation && (
 					<div
@@ -966,12 +800,12 @@ export function AudienceView({
 									fontSize: "clamp(18px, 4vw, 24px)",
 									color: "#059669",
 									fontWeight: 600,
-									marginBottom: refreshCountdown !== null ? "16px" : "0",
+									marginBottom: secondsUntilNext !== null ? "16px" : "0",
 								}}
 							>
 								Sold to {highBidder} for ${((currentLot?.currentBidCents ?? 0) / 100).toFixed(2)}
 							</div>
-							{refreshCountdown !== null && (
+							{secondsUntilNext !== null && (
 								<div
 									style={{
 										fontSize: "clamp(14px, 3vw, 18px)",
@@ -979,7 +813,7 @@ export function AudienceView({
 										fontWeight: 500,
 									}}
 								>
-									Next team in {refreshCountdown} seconds...
+									Next team in {secondsUntilNext} seconds...
 								</div>
 							)}
 						</div>

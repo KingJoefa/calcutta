@@ -23,7 +23,7 @@ This guide explains how to run a Football Calcutta Style auction using the web a
    - If left blank, defaults to 4 demo players
 4. **Click "Create Event"**
    - You'll be redirected to the Presenter Dashboard
-   - **Save that page's full address.** It is your private host link; anyone who has it can run the auction
+   - **Click "Copy host link" and save it.** It is your private key to the auction; anyone who has it can run it. It is kept out of the address bar so the screen is safe to project. The same browser remembers it, but another device needs the link
    - Ante is automatically charged to all players
 
 ### 2. Import Football Teams
@@ -144,16 +144,12 @@ The app uses **additive payout percentages** based on playoff round wins:
 | **Super Bowl (SB)** | 1 team | 28% | 28% |
 | **Total** | | | **100%** |
 
+Those are the Football Playoffs defaults. College Football and World Cup have their own, and any other list of teams gets a knockout where each round is worth twice the one before. You can change the percentages when you create the event, as long as they total 100% of the pot.
+
 **Note**: Percentages are additive. For example:
 - Winning WC game = 4% of pot
 - Winning WC + DIV games = 4% + 6% = 10% of pot
 - Winning all rounds = 4% + 6% + 12% + 28% = 50% of pot
-
-**Default Configuration** (set in event creation):
-- Wild Card: 4%
-- Divisional: 6%
-- Conference: 12%
-- Super Bowl: 28%
 
 ---
 
@@ -170,23 +166,22 @@ The app uses **additive payout percentages** based on playoff round wins:
 **CSV Export Contains**:
 - Player name and handle
 - Football teams won
-- Total spent (cents)
-- Ante paid (cents)
-- Net amount owed
+- Total spent and ante paid
+- Net amount owed before winnings
+- Winnings and final balance, from the results entered so far
 
 ### 9. Enter Playoff Results
 
-**Note**: This feature is planned but not yet implemented in the UI. Currently, payout calculations are handled via the API.
+**Location**: Results page, opened from the host dashboard
 
-**Future Implementation**:
-- Use "Payouts" tab/view
-- Mark each team's playoff results:
-  - **W** = Win
-  - **L** = Loss
-  - **Blank** = Bye or no game
-- System calculates payouts based on round allocations
+1. Tick every round each team won. A first-round bye needs no tick
+2. Click **Save results**. You can save after each round and correct mistakes later
+
+Results that cannot be right, such as too many winners in a round, are refused.
 
 ### 10. Calculate Net Payouts
+
+The Results page and the recap CSV show each balance. A positive balance is owed to the player; a negative one is owed to the pot.
 
 **Formula**:
 ```
@@ -232,7 +227,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
 ## Tips & Best Practices
 
 1. **Before Starting**:
-   - Test both views to ensure WebSocket connection works
+   - Test both views and check that a bid on one appears on the other
    - Verify all players are listed correctly
    - Confirm ante amount is appropriate
    - Import teams using the Presenter Dashboard
@@ -250,13 +245,13 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
 
 4. **Error Handling**:
    - If bid fails, check minimum increment requirement
-   - If timer doesn't update, refresh page (WebSocket reconnection)
+   - If timer doesn't update, refresh the page
    - Use "Undo Last Sale" if wrong bid accepted
 
 5. **After Auction**:
    - Export recap CSV for record keeping
    - Verify all teams were sold
-   - Calculate payouts based on playoff results (manual or via future feature)
+   - Enter tournament results on the Results page as rounds finish
 
 ---
 
@@ -266,7 +261,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
 - **Solution**: Ensure you clicked "Import Football Teams" only once
 
 **Issue**: Bids not appearing in real-time
-- **Solution**: Check WebSocket connection, refresh page if needed
+- **Solution**: Look for a "Reconnecting..." banner and check the network, then refresh the page
 
 **Issue**: Timer not counting down
 - **Solution**: Verify lot status is "open", refresh page

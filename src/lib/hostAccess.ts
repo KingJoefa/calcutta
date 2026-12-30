@@ -1,6 +1,6 @@
+import { HOST_TOKEN_HEADER } from "@/lib/hostHeader";
 import { validateHostToken } from "@/lib/playerToken";
 
-export const HOST_TOKEN_HEADER = "x-host-token";
 export const HOST_REQUIRED = "Host access required";
 
 export const readHostToken = (req: Request) => req.headers.get(HOST_TOKEN_HEADER)?.trim() || null;

@@ -67,7 +67,7 @@ export function AuctionTimeline({
 					Home
 				</span>
 			) : (
-				<a
+				<Link
 					href="/"
 					onClick={handleHomeClick}
 					style={{
@@ -81,7 +81,7 @@ export function AuctionTimeline({
 					onMouseOut={(e) => (e.currentTarget.style.color = isDark ? "#9ca3af" : "#6b7280")}
 				>
 					Home
-				</a>
+				</Link>
 			)}
 			<span style={{ color: isDark ? "#374151" : "#d1d5db", margin: "0 4px" }}>•</span>
 			{steps.map((step, index) => {

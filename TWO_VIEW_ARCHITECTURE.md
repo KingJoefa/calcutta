@@ -1,3 +1,5 @@
+> **Historical, from January 2026.** It no longer describes the app. See [README.md](./README.md).
+
 # Two-View Architecture Explanation
 
 ## Overview

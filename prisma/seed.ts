@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { prisma } from "../src/lib/prisma";
 import { shuffleDeterministic } from "../src/lib/rng";
+import { TOURNAMENTS } from "../src/lib/tournaments";
 
 async function main() {
 	if (process.env.SEED_DEMO_EVENT !== "true") {
@@ -9,12 +10,7 @@ async function main() {
 	}
 	const rngSeed = process.env.DEMO_RNG_SEED || "calcutta-demo-seed";
 	const name = "Football Calcutta Style Demo Event";
-	const roundAllocations = {
-		wildcard: 0.1,
-		divisional: 0.2,
-		conference: 0.3,
-		superbowl: 0.4,
-	};
+	const roundAllocations = TOURNAMENTS.football_playoffs.rounds;
 	const players = [
 		{ name: "Alice", handle: "@alice" },
 		{ name: "Bob", handle: "@bob" },
@@ -59,6 +55,7 @@ async function main() {
 					antiSnipeExtensionSeconds: 10,
 					roundAllocations,
 					additiveCombos: true,
+					payoutBasis: "total_pot",
 				},
 			},
 			players: {
@@ -90,10 +87,10 @@ async function main() {
 
 		// Charge antes
 		await prisma.ledgerEntry.createMany({
-			data: event.players.map((player: any) => ({
+			data: event.players.map((player) => ({
 				eventId: event.id,
 				playerId: player.id,
-				type: "ante",
+				type: "ante" as const,
 				amountCents: event.ruleSet!.anteCents,
 				note: "Ante",
 			})),
