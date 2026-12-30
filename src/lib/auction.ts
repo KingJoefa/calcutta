@@ -3,9 +3,10 @@ import { prisma } from "@/lib/prisma";
 import { computeAntiSnipeExtension } from "@/lib/antiSnipe";
 import { HOST_REQUIRED } from "@/lib/hostAccess";
 import { validateHostToken, validatePlayerToken } from "@/lib/playerToken";
+import { shuffleDeterministic } from "@/lib/rng";
 
 /**
- * The rules for running an auction: open, bid, pause/resume, sell, undo.
+ * The rules for running an auction: set the order, open, bid, pause/resume, sell, undo.
  *
  * Every action locks its event's row first and only then reads the state it decides on, so
  * actions within one auction happen strictly one after another. Do not change a lot, bid or sale
@@ -298,4 +299,77 @@ async function undoSale(tx: Tx, eventId: string) {
 		},
 	});
 	return { type: "sale" as const, saleId: sale.id, lotId: sale.lotId };
+}
+
+/** Reshuffles the auction order. Refused once any team has been opened, since it replaces every lot. */
+export async function randomizeOrder(eventId: string, hostToken: string | null) {
+	requireHost(eventId, hostToken);
+	return prisma.$transaction(async (tx) => {
+		const { rngSeed } = await requireLockedEvent(tx, eventId);
+		const started = await tx.lot.findFirst({ where: { eventId, status: { not: "pending" } } });
+		if (started) throw new AuctionError("The auction has started, so the order can no longer change.");
+
+		const teams = await tx.team.findMany({ where: { eventId } });
+		if (!teams.length) throw new AuctionError("No teams to randomize");
+		await tx.lot.deleteMany({ where: { eventId } });
+		await appendLots(tx, eventId, teams, rngSeed, 0);
+		return { count: teams.length };
+	});
+}
+
+/**
+ * Adds teams and gives every team without a lot a random place after the existing lots, which keep
+ * their order. This is allowed mid-auction. Teams the event already has are skipped.
+ */
+export async function importTeams(eventId: string, hostToken: string | null, input: unknown) {
+	requireHost(eventId, hostToken);
+	const teams = requireTeams(input);
+
+	return prisma.$transaction(async (tx) => {
+		const { rngSeed } = await requireLockedEvent(tx, eventId);
+		const known = new Set((await tx.team.findMany({ where: { eventId } })).map(teamKey));
+		const added = teams.filter((team) => {
+			const key = teamKey(team);
+			return !known.has(key) && known.add(key);
+		});
+		await tx.team.createMany({ data: added.map((team) => ({ eventId, ...team })) });
+
+		const lots = await tx.lot.findMany({ where: { eventId } });
+		const scheduled = new Set(lots.map((lot) => lot.teamId));
+		const waiting = (await tx.team.findMany({ where: { eventId } })).filter((team) => !scheduled.has(team.id));
+		const firstIndex = Math.max(-1, ...lots.map((lot) => lot.orderIndex)) + 1;
+		await appendLots(tx, eventId, waiting, rngSeed, firstIndex);
+		return { randomized: lots.length === 0, added: added.length };
+	});
+}
+
+async function requireLockedEvent(tx: Tx, eventId: string) {
+	await lockEvent(tx, eventId);
+	const event = await tx.event.findUnique({ where: { id: eventId } });
+	if (!event) throw new AuctionError("Event not found", 404);
+	return event;
+}
+
+async function appendLots(tx: Tx, eventId: string, teams: Array<{ id: string }>, seed: string, firstIndex: number) {
+	const shuffled = shuffleDeterministic(teams, seed);
+	await tx.lot.createMany({
+		data: shuffled.map((team, i) => ({ eventId, teamId: team.id, orderIndex: firstIndex + i })),
+	});
+}
+
+type TeamInput = { name: string; seed: number | null; region: string | null; bracket: string | null };
+
+const teamKey = ({ name, seed, region, bracket }: TeamInput) =>
+	JSON.stringify([name, seed, region, bracket]).toLowerCase();
+
+function requireTeams(input: unknown): TeamInput[] {
+	if (!Array.isArray(input) || input.length === 0) throw new AuctionError("No teams");
+	const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+	return input.map((team) => {
+		const name = text(team?.name);
+		if (!name) throw new AuctionError("Every team needs a name");
+		const seed = team.seed ?? null;
+		if (seed !== null && !Number.isInteger(seed)) throw new AuctionError(`Seed for ${name} must be a whole number`);
+		return { name, seed, region: text(team.region) || null, bracket: text(team.bracket) || null };
+	});
 }

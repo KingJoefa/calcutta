@@ -67,6 +67,29 @@ export function createAuctionDb() {
 		return row;
 	};
 
+	const insert = (table: Table, values: Row) => {
+		const clash =
+			(table === "sale" && data.sale.some((s) => s.lotId === values.lotId)) ||
+			(table === "lot" &&
+				data.lot.some(
+					(l) =>
+						l.teamId === values.teamId ||
+						(l.eventId === values.eventId && l.orderIndex === values.orderIndex),
+				));
+		if (clash) throw new Error(`Unique constraint failed on ${table}`);
+		const row = { ...defaults(table), id: `${table}-${++seq}`, ...values };
+		data[table].push(row);
+		return { ...row };
+	};
+	const removeAll = (table: Table, where: Row) => {
+		const gone = query(table, { where });
+		data[table] = data[table].filter((r) => !gone.includes(r));
+		if (table === "lot") {
+			for (const { id } of gone) for (const child of ["bid", "sale"] as const) removeAll(child, { lotId: id });
+		}
+		return { count: gone.length };
+	};
+
 	const model = (table: Table) => {
 		const first = async (args: Row) => {
 			await yieldToOthers();
@@ -81,12 +104,15 @@ export function createAuctionDb() {
 			},
 			create: async ({ data: values }: Row) => {
 				await yieldToOthers();
-				if (table === "sale" && data.sale.some((s) => s.lotId === values.lotId)) {
-					throw new Error("Unique constraint failed on the fields: (`lotId`)");
-				}
-				const row = { ...defaults(table), id: `${table}-${++seq}`, ...values };
-				data[table].push(row);
-				return { ...row };
+				return insert(table, values);
+			},
+			createMany: async ({ data: rows }: Row) => {
+				await yieldToOthers();
+				return { count: rows.map((values: Row) => insert(table, values)).length };
+			},
+			deleteMany: async ({ where }: Row) => {
+				await yieldToOthers();
+				return removeAll(table, where);
 			},
 			update: async ({ where, data: values }: Row) => {
 				await yieldToOthers();

@@ -31,7 +31,7 @@ This guide explains how to run a Football Calcutta Style auction using the web a
 **Location**: Presenter Dashboard (`/presenter/[eventId]`)
 
 1. **If no teams exist, you'll see the "Import Teams" section automatically**
-   - Otherwise, scroll to find the import section
+   - The section is hidden once teams are in the auction order
 2. **Enter team names** (one per line):
    ```
    Kansas City Chiefs
@@ -43,7 +43,9 @@ This guide explains how to run a Football Calcutta Style auction using the web a
    - Can include seed/region info: `Kansas City Chiefs (AFC #1)`
 3. **Click "Import Football Teams"**
    - Teams are automatically randomized into auction lots
-   - **⚠️ IMPORTANT**: Do not click "Import" again after randomization
+   - Importing a team that is already in the event skips it
+   - Teams imported later go to the end of the order, even after bidding starts. The dashboard has no button for this yet, so it needs a request to `/api/events/[eventId]/import-teams` with the `x-host-token` header
+   - The order can be reshuffled only until the first team is opened
    - The order is deterministic based on the event's RNG seed
 
 ### 2b. Update NFL Playoff Preset Weekly
