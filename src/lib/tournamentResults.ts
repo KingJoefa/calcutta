@@ -2,7 +2,7 @@ import { lockEvent, requireHost } from "./auction";
 import { AuctionError } from "./auctionError";
 import { findResultProblem, type Wins } from "./payout";
 import { prisma } from "./prisma";
-import { readRounds } from "./tournaments";
+import { readRounds, requireRounds } from "./tournaments";
 
 function requireWins(input: unknown): Wins {
 	const valid =
@@ -39,5 +39,20 @@ export async function saveResults(eventId: string, hostToken: string | null, inp
 				})),
 		});
 		return { teams: Object.keys(wins).length };
+	});
+}
+
+/** Replaces the payout rounds, for example after late teams join. Refused once results count on them. */
+export async function savePayoutRounds(eventId: string, hostToken: string | null, input: unknown) {
+	requireHost(eventId, hostToken);
+	const rounds = requireRounds(input);
+
+	return prisma.$transaction(async (tx) => {
+		if (!(await lockEvent(tx, eventId))) throw new AuctionError("Event not found", 404);
+		if (await tx.teamResult.findFirst({ where: { eventId } })) {
+			throw new AuctionError("Payouts cannot change once results are saved. Clear the results first.");
+		}
+		await tx.ruleSet.update({ where: { eventId }, data: { roundAllocations: rounds } });
+		return { rounds };
 	});
 }

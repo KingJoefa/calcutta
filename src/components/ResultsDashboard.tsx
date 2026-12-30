@@ -3,6 +3,7 @@
 import type { ResultsSummary, OwnerBreakdown, TopSale } from "../lib/results";
 import type { settleEvent } from "../lib/settlement";
 import { AuctionTimeline } from "./AuctionTimeline";
+import { PayoutEditor } from "./PayoutEditor";
 import { ResultsEntry, SettlementTable } from "./Settlement";
 
 type ResultsDashboardProps = {
@@ -98,6 +99,17 @@ export function ResultsDashboard(props: ResultsDashboardProps) {
 							remainingCents={settlement.remainingCents}
 						/>
 					</Panel>
+					{hostToken && Object.keys(settlement.wins).length === 0 && (
+						<Panel title="Change Payouts" subtitle="Share of the pot for each winning team. Locked once results are saved">
+							<PayoutEditor
+								eventId={eventId}
+								hostToken={hostToken}
+								teamCount={teams.length}
+								savedRounds={settlement.rounds}
+								reloadHref={resultsHref}
+							/>
+						</Panel>
+					)}
 					{hostToken && settlement.rounds.length > 0 && (
 						<Panel title="Tournament Results" subtitle="Tick every round each team won, then save to update the payouts">
 							<ResultsEntry

@@ -98,3 +98,12 @@ export function readRounds(stored: unknown): PayoutRound[] {
 			return round ? { ...round, basisPoints } : { key, label: key, winners: null, basisPoints };
 		});
 }
+
+/** Whether a tournament with these rounds can have this many teams. */
+export function roundsFitTeams(rounds: PayoutRound[], teamCount: number): boolean {
+	if (!rounds.length) return false;
+	if (rounds.some((round) => round.winners === null)) return true; // older events: cannot tell
+	// A group stage does not knock out one team per game. 48 teams play; some may not be known yet.
+	if (rounds[0].key === "group") return teamCount > rounds[0].winners! && teamCount <= 48;
+	return rounds.reduce((sum, round) => sum + round.winners!, 0) + 1 === teamCount;
+}

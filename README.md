@@ -51,7 +51,7 @@ Before pushing, run `npm run lint`, `npm run typecheck`, `npm test` and `npm run
 
 - **Home** (`/`) - Create new auction events
 - **Presenter Dashboard** (`/presenter/[eventId]?hostKey=...`) - Unified host/admin control center (team import, auction management, timer controls). Opens only with the event's private host link
-- **Results** (`/host/[eventId]/results`) - Sales, payouts and balances. The host also enters tournament results here
+- **Results** (`/host/[eventId]/results`) - Sales, payouts and balances. The host also enters tournament results and can change payouts here
 - **Audience View** (`/audience/[eventId]`) - View-only for anyone; players bid through their personal invite link
 
 Host and invite links are signed with `PLAYER_TOKEN_SECRET`, which is required in production. To get the host link for an existing event, run `npm run host-link -- <eventId> <site address>` with the same secret the site uses.

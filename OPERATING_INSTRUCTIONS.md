@@ -144,7 +144,7 @@ The app uses **additive payout percentages** based on playoff round wins:
 | **Super Bowl (SB)** | 1 team | 28% | 28% |
 | **Total** | | | **100%** |
 
-Those are the Football Playoffs defaults. College Football and World Cup have their own, and any other list of teams gets a knockout where each round is worth twice the one before. You can change the percentages when you create the event, as long as they total 100% of the pot.
+Those are the Football Playoffs defaults. College Football and World Cup have their own, and any other list of teams gets a knockout where each round is worth twice the one before. You can change the percentages when you create the event, as long as they total 100% of the pot. You can also change them on the Results page until results are saved. **If you add teams after creating the event, check them there:** the app warns you when the rounds no longer match the teams, but never changes agreed percentages by itself.
 
 **Note**: Percentages are additive. For example:
 - Winning WC game = 4% of pot
