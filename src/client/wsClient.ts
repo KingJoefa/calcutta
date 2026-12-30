@@ -77,6 +77,8 @@ export function connectWs(
 			pausedAt: string | null;
 			pauseDurationSeconds: number | null;
 			recentBidIds: Set<string>;
+			newestBidId: string | null;
+			soldLotIds: string[];
 		} | null = null;
 
 		const updateStatus = (status: ConnectionStatus) => {
@@ -107,6 +109,8 @@ export function connectWs(
 				const curPauseDur = (cur?.pauseDurationSeconds ?? null) as number | null;
 
 				const bidIds = new Set<string>((state.recentBids ?? []).map((b) => b.id));
+				const newestBidId = state.recentBids?.[0]?.id ?? null;
+				const soldLotIds = (state.soldLots ?? []).map((s) => s.lotId);
 
 				if (!last) {
 					last = {
@@ -119,6 +123,8 @@ export function connectWs(
 						pausedAt: curPausedAt,
 						pauseDurationSeconds: curPauseDur,
 						recentBidIds: bidIds,
+						newestBidId,
+						soldLotIds,
 					};
 					return;
 				}
@@ -177,6 +183,12 @@ export function connectWs(
 					}
 				}
 
+				// undo: a bid or sale we had already seen is gone
+				const bidUndone =
+					last.currentLotId === curId && last.newestBidId !== null && !bidIds.has(last.newestBidId);
+				const saleUndone = last.soldLotIds.some((id) => !soldLotIds.includes(id));
+				if (bidUndone || saleUndone) emit("undo_last", { lotId: curId });
+
 				last = {
 					currentLotId: curId,
 					currentLotStatus: curStatus,
@@ -187,6 +199,8 @@ export function connectWs(
 					pausedAt: curPausedAt,
 					pauseDurationSeconds: curPauseDur,
 					recentBidIds: bidIds,
+					newestBidId,
+					soldLotIds,
 				};
 			} catch {
 				if (!isClosed) updateStatus(currentStatus === "connected" ? "reconnecting" : "disconnected");

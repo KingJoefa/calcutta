@@ -17,12 +17,11 @@ export async function GET(
 			prisma.player.findMany({ where: { eventId } }),
 			prisma.lot.findMany({
 				where: { eventId },
-				include: { team: true },
+				include: { team: true, sale: true },
 				orderBy: { orderIndex: "asc" },
 			}),
 			prisma.bid.findMany({
 				where: { eventId },
-				include: { player: true, lot: { include: { team: true } } },
 				orderBy: { createdAt: "desc" },
 				take: 50, // Last 50 bids
 			}),
@@ -36,26 +35,18 @@ export async function GET(
 			lots.find((l) => l.status === "open") ??
 			lots.find((l) => l.status === "pending");
 
-		// Get sold lots with their owners
-		const soldLots = lots.filter((l) => l.status === "sold" && l.acceptedBidderId);
-		const soldLotIds = soldLots.map((l) => l.id);
-		
-		// Get sales for sold lots to get the exact winning bid
-		const sales = soldLotIds.length > 0 ? await prisma.sale.findMany({
-			where: {
-				lotId: { in: soldLotIds },
-			},
-			include: {
-				player: true,
-				lot: { include: { team: true } },
-			},
-			orderBy: { finalizedAt: "desc" },
-		}) : [];
+		// Every open screen polls this route, so names come from the rows above, not from more queries.
+		const playerNames = new Map(players.map((p) => [p.id, p.name]));
+		const nameOf = (playerId: string) => playerNames.get(playerId) ?? "Unknown";
+
+		// The sale holds the exact winning bid
+		const soldLots = lots
+			.flatMap((l) => (l.status === "sold" && l.acceptedBidderId && l.sale ? [{ ...l.sale, teamName: l.team.name }] : []))
+			.sort((a, b) => b.finalizedAt.getTime() - a.finalizedAt.getTime());
 
 		// Filter bids: only show bids for current lot (if open), or empty if no current lot
-		const filteredBids = currentLot && currentLot.status === "open"
-			? bids.filter((b) => b.lotId === currentLot.id)
-			: [];
+		const openLot = currentLot?.status === "open" ? currentLot : null;
+		const filteredBids = openLot ? bids.filter((b) => b.lotId === openLot.id) : [];
 
 		return NextResponse.json({
 			event: {
@@ -113,16 +104,16 @@ export async function GET(
 				id: b.id,
 				lotId: b.lotId,
 				playerId: b.playerId,
-				playerName: b.player.name,
+				playerName: nameOf(b.playerId),
 				amountCents: b.amountCents,
 				createdAt: b.createdAt.toISOString(),
-				teamName: b.lot.team.name,
+				teamName: openLot?.team.name,
 			})),
-			soldLots: sales.map((s) => ({
+			soldLots: soldLots.map((s) => ({
 				lotId: s.lotId,
-				teamName: s.lot.team.name,
+				teamName: s.teamName,
 				playerId: s.playerId,
-				playerName: s.player.name,
+				playerName: nameOf(s.playerId),
 				amountCents: s.amountCents,
 				soldAt: s.finalizedAt.toISOString(),
 			})),

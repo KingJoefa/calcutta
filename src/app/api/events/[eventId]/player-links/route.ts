@@ -1,15 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { HOST_REQUIRED, isHostRequest } from "@/lib/hostAccess";
 import { generatePlayerToken } from "@/lib/playerToken";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(
-	_req: NextRequest,
+	req: NextRequest,
 	{ params }: { params: Promise<{ eventId: string }> },
 ) {
 	try {
 		const { eventId } = await params;
+		if (!isHostRequest(req, eventId)) {
+			return NextResponse.json({ error: HOST_REQUIRED }, { status: 403 });
+		}
 		const players = await prisma.player.findMany({
 			where: { eventId },
 			orderBy: { name: "asc" },

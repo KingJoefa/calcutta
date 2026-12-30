@@ -5,6 +5,8 @@ import type { ResultsSummary, OwnerBreakdown, TopSale } from "../lib/results";
 import { AuctionTimeline } from "./AuctionTimeline";
 
 type ResultsDashboardProps = {
+	auctionHref: string;
+	resultsHref: string;
 	eventId: string;
 	eventName: string;
 	summary: ResultsSummary;
@@ -16,6 +18,8 @@ type ResultsDashboardProps = {
 
 export function ResultsDashboard(props: ResultsDashboardProps) {
 	const {
+		auctionHref,
+		resultsHref,
 		eventId,
 		eventName,
 		summary,
@@ -42,7 +46,7 @@ export function ResultsDashboard(props: ResultsDashboardProps) {
 				fontFamily: "system-ui, -apple-system, sans-serif",
 			}}
 		>
-			<AuctionTimeline currentStep="results" eventId={eventId} />
+			<AuctionTimeline currentStep="results" auctionHref={auctionHref} resultsHref={resultsHref} />
 			<div style={{ padding: "24px", maxWidth: "1400px", margin: "0 auto" }}>
 				<header style={{ marginBottom: "24px", display: "flex", flexDirection: "column", gap: "12px" }}>
 					<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>

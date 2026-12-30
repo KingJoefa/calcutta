@@ -23,6 +23,7 @@ This guide explains how to run a Football Calcutta Style auction using the web a
    - If left blank, defaults to 4 demo players
 4. **Click "Create Event"**
    - You'll be redirected to the Presenter Dashboard
+   - **Save that page's full address.** It is your private host link; anyone who has it can run the auction
    - Ante is automatically charged to all players
 
 ### 2. Import Football Teams
@@ -30,7 +31,7 @@ This guide explains how to run a Football Calcutta Style auction using the web a
 **Location**: Presenter Dashboard (`/presenter/[eventId]`)
 
 1. **If no teams exist, you'll see the "Import Teams" section automatically**
-   - Otherwise, scroll to find the import section
+   - The section is hidden once teams are in the auction order
 2. **Enter team names** (one per line):
    ```
    Kansas City Chiefs
@@ -42,7 +43,9 @@ This guide explains how to run a Football Calcutta Style auction using the web a
    - Can include seed/region info: `Kansas City Chiefs (AFC #1)`
 3. **Click "Import Football Teams"**
    - Teams are automatically randomized into auction lots
-   - **⚠️ IMPORTANT**: Do not click "Import" again after randomization
+   - Importing a team that is already in the event skips it
+   - Teams imported later go to the end of the order, even after bidding starts. The dashboard has no button for this yet, so it needs a request to `/api/events/[eventId]/import-teams` with the `x-host-token` header
+   - The order can be reshuffled only until the first team is opened
    - The order is deterministic based on the event's RNG seed
 
 ### 2b. Update NFL Playoff Preset Weekly
@@ -82,8 +85,8 @@ The Presenter Dashboard provides:
 **Players can bid via two methods**:
 
 #### Method A: Audience View (Recommended)
-- **Location**: `/audience/[eventId]` (share this URL with players)
-- Players select their name from dropdown
+- **Location**: each player's personal invite link, copied from the Presenter Dashboard
+- The link identifies the player, so there is no name to pick. `/audience/[eventId]` on its own is view-only
 - Enter bid amount (must meet minimum increment)
 - Click "Bid" button
 - All views update in real-time
@@ -97,6 +100,8 @@ The Presenter Dashboard provides:
 **Bid Rules**:
 - Bid must be ≥ current bid + minimum increment
 - Timer extends automatically if bid placed within anti-snipe window
+- Once the timer reaches 0, only the host can bid; nobody can bid while it is paused
+- Only one team can be open at a time
 - Highest bidder is displayed in real-time
 
 ### 6. Finalize Sale
@@ -120,11 +125,10 @@ The Presenter Dashboard provides:
 3. Accept winning bid when timer expires or bidding stops
 4. Repeat until all teams are sold
 
-**Undo Last Sale** (if needed):
-- Click "Undo Last Sale" button
-- Last sale is reversed
-- Team returns to "open" status
-- Can be re-sold
+**Undo Last** (if needed):
+- Each click reverses one step, newest first
+- While a team is open: removes its latest bid. Undoing the opening bid returns the team to "pending"
+- When no team is open: reverses the last sale and reopens that team with the anti-snipe time on the clock
 
 ---
 
@@ -221,7 +225,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
   - Countdown timer
   - Simple bid input form
   - Mobile-responsive
-- **Use**: Share URL with all participants for bidding
+- **Use**: Send each player their own invite link to bid; share the plain URL with people who only watch
 
 ---
 
@@ -241,7 +245,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
 3. **Timer Management**:
    - Timer starts automatically when lot opens
    - Extends automatically on bids within anti-snipe window
-   - Pause/Resume available on Presenter Dashboard (UI only, not persisted)
+   - Pause/Resume available on Presenter Dashboard; the time left is kept however long the pause
    - Host must manually accept bid when timer expires
 
 4. **Error Handling**:

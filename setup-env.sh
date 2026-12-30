@@ -2,11 +2,15 @@
 # Helper script to create .env file
 
 if [ ! -f .env ]; then
-  cat > .env << 'EOF'
+  secret=$(openssl rand -hex 32)
+  cat > .env << EOF
 # Database connection (PostgreSQL required)
 # For local Postgres: postgresql://user:password@localhost:5432/calcutta
 # For Supabase: Get connection string from Project Settings > Database
 DATABASE_URL=postgresql://user:password@localhost:5432/calcutta?sslmode=prefer
+
+# Signs host links and player invite links. Changing it invalidates every link already sent.
+PLAYER_TOKEN_SECRET=${secret}
 
 # WebSocket server port
 NEXT_PUBLIC_WS_PORT=4000

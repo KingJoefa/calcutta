@@ -1,5 +1,7 @@
 import { prisma } from "../../../lib/prisma";
 import { PresenterDashboard } from "../../../components/PresenterDashboard";
+import { HostAccessRequired } from "../../../components/HostAccessRequired";
+import { readHostKey } from "../../../lib/hostAccess";
 
 export const dynamic = "force-dynamic";
 
@@ -126,17 +128,23 @@ async function getAuctionState(eventId: string) {
 
 export default async function PresenterPage({
 	params,
+	searchParams,
 }: {
 	params: Promise<{ eventId: string }>;
+	searchParams: Promise<{ hostKey?: string | string[] }>;
 }) {
 	const { eventId } = await params;
+	const hostToken = readHostKey(eventId, (await searchParams).hostKey);
+	if (!hostToken) {
+		return <HostAccessRequired eventId={eventId} />;
+	}
 	const initialState = await getAuctionState(eventId);
 	
 	if (!initialState) {
 		return <div>Event not found</div>;
 	}
 
-	return <PresenterDashboard eventId={eventId} initialState={initialState} />;
+	return <PresenterDashboard eventId={eventId} hostToken={hostToken} initialState={initialState} />;
 }
 
 

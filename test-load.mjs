@@ -15,6 +15,9 @@ const CONFIG = {
   auctionDuration: 30000, // 30 second test
 };
 
+// Set when the test event is created; lets this script act as its host
+let hostToken = '';
+
 // Helper to make API calls with timing
 async function apiCall(endpoint, options = {}) {
   const startTime = Date.now();
@@ -23,6 +26,7 @@ async function apiCall(endpoint, options = {}) {
       ...options,
       headers: {
         'Content-Type': 'application/json',
+        ...(hostToken ? { 'x-host-token': hostToken } : {}),
         ...options.headers,
       },
     });
@@ -91,6 +95,7 @@ async function createEvent() {
   }
 
   console.log(`✅ Event created: ${result.data.eventId} (${result.duration}ms)`);
+  hostToken = result.data.hostToken;
   return result.data.eventId;
 }
 

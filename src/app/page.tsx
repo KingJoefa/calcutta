@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { AuctionTimeline } from "../components/AuctionTimeline";
+import { presenterHref } from "../lib/auctionLinks";
 import { TEAM_PRESETS, getPresetTeams } from "../lib/teamPresets";
 import styles from "./page.module.css";
 
@@ -179,9 +180,9 @@ export default function Home() {
 								throw new Error(errorMsg + details);
 							}
 
-							if (res.eventId) {
+							if (res.eventId && res.hostToken) {
 								// Redirect to presenter dashboard which has all host controls
-								window.location.href = `/presenter/${res.eventId}`;
+								window.location.href = presenterHref(res.eventId, res.hostToken);
 							} else {
 								throw new Error("No event ID returned");
 							}

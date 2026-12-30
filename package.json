@@ -13,6 +13,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "db:seed": "prisma db seed",
+    "host-link": "tsx scripts/host-link.ts",
     "update:nfl-playoff-preset": "node scripts/update-nfl-playoff-preset.mjs"
   },
   "dependencies": {
