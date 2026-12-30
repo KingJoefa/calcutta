@@ -1,5 +1,6 @@
 import { prisma } from "../../../lib/prisma";
 import { AudienceView } from "../../../components/AudienceView";
+import { readHostKey } from "../../../lib/hostAccess";
 
 export const dynamic = "force-dynamic";
 
@@ -75,8 +76,10 @@ async function getAuctionState(eventId: string) {
 
 export default async function AudiencePage({
 	params,
+	searchParams,
 }: {
 	params: Promise<{ eventId: string }>;
+	searchParams: Promise<{ hostKey?: string | string[] }>;
 }) {
 	const { eventId } = await params;
 	const initialState = await getAuctionState(eventId);
@@ -85,7 +88,8 @@ export default async function AudiencePage({
 		return <div>Event not found</div>;
 	}
 
-	return <AudienceView eventId={eventId} initialState={initialState} />;
+	const hostToken = readHostKey(eventId, (await searchParams).hostKey);
+	return <AudienceView eventId={eventId} hostToken={hostToken} initialState={initialState} />;
 }
 
 

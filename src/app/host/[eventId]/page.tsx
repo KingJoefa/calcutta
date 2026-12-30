@@ -1,23 +1,23 @@
 import { redirect } from "next/navigation";
-import { prisma } from "../../../lib/prisma";
+import { HostAccessRequired } from "../../../components/HostAccessRequired";
+import { hostAudienceHref } from "../../../lib/auctionLinks";
+import { readHostKey } from "../../../lib/hostAccess";
 
 export const dynamic = "force-dynamic";
 
 export default async function HostPage({
 	params,
+	searchParams,
 }: {
 	params: Promise<{ eventId: string }>;
+	searchParams: Promise<{ hostKey?: string | string[] }>;
 }) {
 	const { eventId } = await params;
-	const event = await prisma.event.findUnique({
-		where: { id: eventId },
-	});
-	
-	if (!event) {
-		return <div>Event not found</div>;
+	const hostToken = readHostKey(eventId, (await searchParams).hostKey);
+	if (!hostToken) {
+		return <HostAccessRequired eventId={eventId} />;
 	}
-	
+
 	// Canonical host link: use the dropdown/timer view in host mode.
-	// (Invite-link bidders won't have host=1, so they remain blocked at timer=0.)
-	redirect(`/audience/${eventId}?host=1`);
+	redirect(hostAudienceHref(eventId, hostToken));
 }

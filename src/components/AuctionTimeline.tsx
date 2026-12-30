@@ -5,11 +5,20 @@ import { useRouter } from "next/navigation";
 
 type Step = "home" | "auction" | "results";
 
-export function AuctionTimeline({ currentStep, eventId }: { currentStep: Step; eventId?: string }) {
+/** Pass hrefs that match the viewer's role, so bidders are never sent to the host dashboard. */
+export function AuctionTimeline({
+	currentStep,
+	auctionHref,
+	resultsHref,
+}: {
+	currentStep: Step;
+	auctionHref?: string;
+	resultsHref?: string;
+}) {
 	const router = useRouter();
 	const steps: { key: Step; label: string; path?: string }[] = [
-		{ key: "auction", label: "Auction", path: eventId ? `/presenter/${eventId}` : undefined },
-		{ key: "results", label: "Results", path: eventId ? `/host/${eventId}/results` : undefined },
+		{ key: "auction", label: "Auction", path: auctionHref },
+		{ key: "results", label: "Results", path: resultsHref },
 	];
 
 	const currentIndex = steps.findIndex((s) => s.key === currentStep);

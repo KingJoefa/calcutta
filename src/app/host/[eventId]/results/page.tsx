@@ -1,6 +1,9 @@
 import { prisma } from "../../../../lib/prisma";
 import { ResultsDashboard } from "../../../../components/ResultsDashboard";
 import { buildOwnerBreakdown, buildResultsSummary, buildTopSales } from "../../../../lib/results";
+import { audienceHref, presenterHref, resultsHref, type Invite } from "../../../../lib/auctionLinks";
+import { readHostKey } from "../../../../lib/hostAccess";
+import { validatePlayerToken } from "../../../../lib/playerToken";
 
 export const dynamic = "force-dynamic";
 
@@ -67,8 +70,10 @@ async function getResultsData(eventId: string) {
 
 export default async function ResultsPage({
 	params,
+	searchParams,
 }: {
 	params: Promise<{ eventId: string }>;
+	searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
 	const { eventId } = await params;
 	const data = await getResultsData(eventId);
@@ -76,8 +81,18 @@ export default async function ResultsPage({
 		return <div>Event not found</div>;
 	}
 
+	// Link back to the screen this viewer came from: host dashboard, own invite, or view-only.
+	const { hostKey, player, token } = await searchParams;
+	const hostToken = readHostKey(eventId, hostKey);
+	const invite: Invite | null =
+		typeof player === "string" && typeof token === "string" && validatePlayerToken({ eventId, playerId: player, token })
+			? { playerId: player, token }
+			: null;
+
 	return (
 		<ResultsDashboard
+			auctionHref={hostToken ? presenterHref(eventId, hostToken) : audienceHref(eventId, invite)}
+			resultsHref={resultsHref(eventId, hostToken ? { hostToken } : invite)}
 			eventId={eventId}
 			eventName={data.event.name}
 			summary={data.summary}

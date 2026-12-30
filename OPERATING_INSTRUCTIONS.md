@@ -23,6 +23,7 @@ This guide explains how to run a Football Calcutta Style auction using the web a
    - If left blank, defaults to 4 demo players
 4. **Click "Create Event"**
    - You'll be redirected to the Presenter Dashboard
+   - **Save that page's full address.** It is your private host link; anyone who has it can run the auction
    - Ante is automatically charged to all players
 
 ### 2. Import Football Teams
@@ -82,8 +83,8 @@ The Presenter Dashboard provides:
 **Players can bid via two methods**:
 
 #### Method A: Audience View (Recommended)
-- **Location**: `/audience/[eventId]` (share this URL with players)
-- Players select their name from dropdown
+- **Location**: each player's personal invite link, copied from the Presenter Dashboard
+- The link identifies the player, so there is no name to pick. `/audience/[eventId]` on its own is view-only
 - Enter bid amount (must meet minimum increment)
 - Click "Bid" button
 - All views update in real-time
@@ -222,7 +223,7 @@ Net Payout = (Winnings from teams) - (Total Spent) - (Ante)
   - Countdown timer
   - Simple bid input form
   - Mobile-responsive
-- **Use**: Share URL with all participants for bidding
+- **Use**: Send each player their own invite link to bid; share the plain URL with people who only watch
 
 ---
 

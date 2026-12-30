@@ -1,22 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { HOST_REQUIRED, isHostRequest } from "@/lib/hostAccess";
 import { shuffleDeterministic } from "@/lib/rng";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(
-	_req: NextRequest,
+	req: NextRequest,
 	{ params }: { params: Promise<{ eventId: string }> },
 ) {
 	try {
-		const body = await _req.json();
+		const { eventId } = await params;
+		if (!isHostRequest(req, eventId)) {
+			return NextResponse.json({ error: HOST_REQUIRED }, { status: 403 });
+		}
+		const body = await req.json();
 		const { teams }: { teams: Array<{ name: string; seed?: number; region?: string; bracket?: string }> } =
 			body;
 		if (!Array.isArray(teams) || teams.length === 0) {
 			return NextResponse.json({ error: "No teams" }, { status: 400 });
 		}
-		const { eventId } = await params;
-		
+
 		// Get event to access rngSeed
 		const event = await prisma.event.findUnique({
 			where: { id: eventId },

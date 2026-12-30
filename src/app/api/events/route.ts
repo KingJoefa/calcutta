@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getWsServer } from "@/server/wsServer";
 import { shuffleDeterministic } from "@/lib/rng";
+import { generateHostToken } from "@/lib/playerToken";
+import { audienceHref, hostAudienceHref, presenterHref } from "@/lib/auctionLinks";
 
 export const dynamic = "force-dynamic";
 
@@ -41,6 +43,9 @@ export async function POST(req: NextRequest) {
 			if (!Number.isFinite(n)) return fallback;
 			return Math.min(max, Math.max(min, Math.trunc(n)));
 		};
+
+		// Fails before anything is saved when this server cannot sign links
+		generateHostToken("startup-check");
 
 		// Generate random seed if not provided
 		const seed = rngSeed || `${name}-${Date.now()}-${Math.random().toString(36).substring(7)}`;
@@ -111,11 +116,13 @@ export async function POST(req: NextRequest) {
 
 		const url = new URL(req.url);
 		const base = `${url.protocol}//${url.host}`;
+		const hostToken = generateHostToken(event.id);
 		const links = {
-			host: `${base}/host/${event.id}`,
-			presenter: `${base}/presenter/${event.id}`,
-			audience: `${base}/audience/${event.id}`,
+			host: `${base}${hostAudienceHref(event.id, hostToken)}`,
+			presenter: `${base}${presenterHref(event.id, hostToken)}`,
+			audience: `${base}${audienceHref(event.id)}`,
 			eventId: event.id,
+			hostToken,
 		};
 		return NextResponse.json(links);
 	} catch (err) {

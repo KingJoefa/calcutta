@@ -4,6 +4,7 @@ import { useEffect, useState, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import { connectWs, type Message, type ConnectionStatus } from "../client/wsClient";
 import { AuctionTimeline } from "./AuctionTimeline";
+import { audienceHref, hostAudienceHref, resolveBidderId, resultsHref } from "../lib/auctionLinks";
 import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
 
 type Team = { id: string; name: string; seed?: number | null; region?: string | null; bracket?: string | null };
@@ -37,7 +38,15 @@ type AuctionState = {
 	soldLots?: SoldLot[];
 };
 
-export function AudienceView({ eventId, initialState }: { eventId: string; initialState: AuctionState }) {
+export function AudienceView({
+	eventId,
+	hostToken,
+	initialState,
+}: {
+	eventId: string;
+	hostToken: string | null;
+	initialState: AuctionState;
+}) {
 	const [state, setState] = useState<AuctionState>(initialState);
 	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
 	const [refreshCountdown, setRefreshCountdown] = useState<number | null>(null);
@@ -58,7 +67,10 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 	const warningPlayedRef = useRef<boolean>(false);
 	const currentLotIdRef = useRef<string | null>(null);
 	const searchParams = useSearchParams();
-	const isHostMode = searchParams.get("host") === "1" || searchParams.get("mode") === "host";
+	const isHostMode = hostToken !== null;
+	const bidderId = resolveBidderId(lockedPlayerId, selectedPlayerId);
+	const canBid = isHostMode || lockedPlayerId !== null;
+	const invite = lockedPlayerId && playerToken ? { playerId: lockedPlayerId, token: playerToken } : null;
 	const lockedPlayerName = lockedPlayerId
 		? state.players.find((p) => p.id === lockedPlayerId)?.name ?? "Player"
 		: null;
@@ -361,7 +373,7 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 	}, [eventId, searchParams]);
 
 	const handleBid = async () => {
-		if (!currentLot || !selectedPlayerId || !bidAmount) return;
+		if (!currentLot || !bidderId || !bidAmount) return;
 		
 		// Prevent participants from bidding when timer is at 0
 		if (timeRemaining === 0 && !isHostMode) {
@@ -379,12 +391,14 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 		try {
 			const res = await fetch(`/api/lots/${currentLot.id}/bid`, {
 				method: "POST",
-				headers: { "content-type": "application/json" },
+				headers: {
+					"content-type": "application/json",
+					...(hostToken ? { "x-host-token": hostToken } : {}),
+				},
 				body: JSON.stringify({
-					playerId: selectedPlayerId,
+					playerId: bidderId,
 					amountCents,
-					token: playerToken ?? undefined,
-					asHost: isHostMode || undefined,
+					token: hostToken ? undefined : (playerToken ?? undefined),
 				}),
 			});
 
@@ -410,7 +424,10 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 		if (isSubmitting) return;
 		setIsSubmitting(true);
 		try {
-			const res = await fetch(`/api/lots/${currentLot.id}/accept`, { method: "POST" });
+			const res = await fetch(`/api/lots/${currentLot.id}/accept`, {
+				method: "POST",
+				headers: hostToken ? { "x-host-token": hostToken } : {},
+			});
 			const json = await res.json().catch(() => ({}));
 			if (!res.ok) {
 				alert(json.error || "Failed to sell team");
@@ -527,7 +544,11 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 						</div>
 					</div>
 				)}
-				<AuctionTimeline currentStep="auction" eventId={eventId} />
+				<AuctionTimeline
+					currentStep="auction"
+					auctionHref={hostToken ? hostAudienceHref(eventId, hostToken) : audienceHref(eventId, invite)}
+					resultsHref={resultsHref(eventId, hostToken ? { hostToken } : invite)}
+				/>
 				<div style={{ padding: "24px" }}>
 			<div style={{ maxWidth: "800px", margin: "0 auto" }}>
 				{/* Header */}
@@ -705,7 +726,15 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 								margin: "0 auto",
 							}}
 						>
-							{timeRemaining === 0 && !isHostMode ? (
+							{!canBid ? (
+								<div style={{ textAlign: "center", fontSize: "14px", color: tokenStatus === "invalid" ? "#b91c1c" : "#1d4ed8" }}>
+									{tokenStatus === "pending"
+										? "Verifying invite link..."
+										: tokenStatus === "invalid"
+											? "Invite link is invalid. Please ask the host for a new link."
+											: "You're watching this auction. To bid, open the personal invite link from your host."}
+								</div>
+							) : timeRemaining === 0 && !isHostMode ? (
 								<div
 									style={{
 										padding: "16px",
@@ -772,15 +801,7 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 											</button>
 										</div>
 									)}
-									{lockedPlayerId ? null : tokenStatus === "pending" ? (
-										<div style={{ textAlign: "center", fontSize: "14px", color: "#1d4ed8" }}>
-											Verifying invite link...
-										</div>
-									) : tokenStatus === "invalid" ? (
-										<div style={{ textAlign: "center", fontSize: "14px", color: "#b91c1c" }}>
-											Invite link is invalid. Please ask the host for a new link.
-										</div>
-									) : (
+									{lockedPlayerId ? null : (
 										<select
 											value={selectedPlayerId}
 											onChange={(e) => setSelectedPlayerId(e.target.value)}
@@ -823,19 +844,19 @@ export function AudienceView({ eventId, initialState }: { eventId: string; initi
 										/>
 										<button
 											onClick={handleBid}
-											disabled={!selectedPlayerId || !bidAmount || isSubmitting}
+											disabled={!bidderId || !bidAmount || isSubmitting}
 											style={{
 												padding: "16px 32px",
 												fontSize: "clamp(16px, 4vw, 20px)",
-												...(selectedPlayerId && bidAmount ? { ...button.base, ...button.primary } : { ...button.base, ...button.disabled }),
+												...(bidderId && bidAmount ? { ...button.base, ...button.primary } : { ...button.base, ...button.disabled }),
 											}}
 											onMouseOver={(e) => {
-												if (selectedPlayerId && bidAmount) {
+												if (bidderId && bidAmount) {
 													e.currentTarget.style.backgroundColor = "#1d4ed8";
 												}
 											}}
 											onMouseOut={(e) => {
-												if (selectedPlayerId && bidAmount) {
+												if (bidderId && bidAmount) {
 													e.currentTarget.style.backgroundColor = "#2563eb";
 												}
 											}}

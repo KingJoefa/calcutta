@@ -5,6 +5,7 @@ import { connectWs, type Message, type ConnectionStatus } from "../client/wsClie
 import { AuctionTimeline } from "./AuctionTimeline";
 import { MonitoringDashboard } from "./MonitoringDashboard";
 import { monitoredFetch } from "../lib/monitoring";
+import { audienceHref, presenterHref, resultsHref } from "../lib/auctionLinks";
 import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
 
 type Player = { id: string; name: string; handle?: string | null };
@@ -56,7 +57,18 @@ type AuctionState = {
 	soldLots?: SoldLot[];
 };
 
-export function PresenterDashboard({ eventId, initialState }: { eventId: string; initialState: AuctionState }) {
+export function PresenterDashboard({
+	eventId,
+	hostToken,
+	initialState,
+}: {
+	eventId: string;
+	hostToken: string;
+	initialState: AuctionState;
+}) {
+	const hostFetch = (url: string, options: RequestInit = {}) =>
+		monitoredFetch(url, { ...options, headers: { ...options.headers, "x-host-token": hostToken } });
+
 	const [state, setState] = useState<AuctionState>(initialState);
 	const [bidHistory, setBidHistory] = useState<Bid[]>(initialState.recentBids ?? []);
 	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
@@ -548,7 +560,7 @@ const currentLotIdRef = useRef<string | null>(null);
 		opts?: { label?: string; retry?: number },
 	): Promise<boolean> => {
 		const attempt = async (): Promise<{ ok: boolean; error?: string }> => {
-			const res = await monitoredFetch(url, {
+			const res = await hostFetch(url, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: body ? JSON.stringify(body) : undefined,
@@ -578,7 +590,7 @@ const currentLotIdRef = useRef<string | null>(null);
 	const loadInviteLinks = async () => {
 		try {
 			setLoadingInvites(true);
-			const res = await monitoredFetch(`/api/events/${eventId}/player-links`);
+			const res = await hostFetch(`/api/events/${eventId}/player-links`);
 			if (!res.ok) throw new Error("Failed to fetch links");
 			const data = await res.json();
 			setInviteLinks(data.players ?? []);
@@ -602,7 +614,7 @@ const currentLotIdRef = useRef<string | null>(null);
 	};
 
 	const copyLink = async (playerId: string, token: string) => {
-		const url = `${window.location.origin}/audience/${eventId}?player=${playerId}&token=${token}`;
+		const url = `${window.location.origin}${audienceHref(eventId, { playerId, token })}`;
 		try {
 			await navigator.clipboard.writeText(url);
 			setCopiedPlayerId(playerId);
@@ -629,7 +641,6 @@ const currentLotIdRef = useRef<string | null>(null);
 			{
 				playerId,
 				amountCents,
-				asHost: true,
 			},
 			{ label: "Place bid", retry: 1 },
 		);
@@ -677,7 +688,7 @@ const currentLotIdRef = useRef<string | null>(null);
 		if (!currentLot || currentLot.status !== "open") return;
 
 		try {
-			const res = await monitoredFetch(`/api/lots/${currentLot.id}/pause`, {
+			const res = await hostFetch(`/api/lots/${currentLot.id}/pause`, {
 				method: "POST",
 			});
 
@@ -697,7 +708,7 @@ const currentLotIdRef = useRef<string | null>(null);
 
 	const handleDownloadRecap = async () => {
 		try {
-			const res = await monitoredFetch(`/api/events/${eventId}/recap`);
+			const res = await hostFetch(`/api/events/${eventId}/recap`);
 			if (!res.ok) {
 				const error = await res.json().catch(() => ({}));
 				alert(error.error || "Failed to download recap");
@@ -776,7 +787,11 @@ const currentLotIdRef = useRef<string | null>(null);
 					{wsStatus === "reconnecting" ? "Reconnecting..." : "Disconnected"}
 				</div>
 			)}
-			<AuctionTimeline currentStep="auction" eventId={eventId} />
+			<AuctionTimeline
+				currentStep="auction"
+				auctionHref={presenterHref(eventId, hostToken)}
+				resultsHref={resultsHref(eventId, { hostToken })}
+			/>
 			<div
 				style={{
 					display: "flex",
@@ -806,7 +821,7 @@ const currentLotIdRef = useRef<string | null>(null);
 					<div style={{ marginTop: "8px", fontSize: "14px", color: "#888", textTransform: "uppercase", letterSpacing: "0.5px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
 						<span>Host Dashboard</span>
 						<a
-							href={`/audience/${eventId}`}
+							href={audienceHref(eventId)}
 							target="_blank"
 							rel="noopener noreferrer"
 							style={{
@@ -1556,7 +1571,7 @@ const currentLotIdRef = useRef<string | null>(null);
 													alert(`Opening bid must be at least $${(minBid / 100).toFixed(2)}`);
 													return;
 												}
-												const res = await monitoredFetch(`/api/lots/${currentLot.id}/open`, {
+												const res = await hostFetch(`/api/lots/${currentLot.id}/open`, {
 													method: "POST",
 													headers: { "content-type": "application/json" },
 													body: JSON.stringify({

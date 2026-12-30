@@ -1,7 +1,8 @@
 import type { Prisma } from "../generated/prisma";
 import { prisma } from "@/lib/prisma";
 import { computeAntiSnipeExtension } from "@/lib/antiSnipe";
-import { validatePlayerToken } from "@/lib/playerToken";
+import { HOST_REQUIRED } from "@/lib/hostAccess";
+import { validateHostToken, validatePlayerToken } from "@/lib/playerToken";
 
 /**
  * The rules for running an auction: open, bid, pause/resume, sell, undo.
@@ -9,6 +10,7 @@ import { validatePlayerToken } from "@/lib/playerToken";
  * Every action locks its event's row first and only then reads the state it decides on, so
  * actions within one auction happen strictly one after another. Do not change a lot, bid or sale
  * during a live auction outside this module, and do not decide anything from data read before the lock.
+ * Access is checked before the lock: tokens depend only on ids that never change.
  */
 
 type Tx = Prisma.TransactionClient;
@@ -50,14 +52,20 @@ async function lockEvent(tx: Tx, eventId: string): Promise<boolean> {
 	return rows.length > 0;
 }
 
-/** Locks the lot's event, then reads the lot, so `fn` always sees its latest state. */
+function requireHost(eventId: string, hostToken: string | null) {
+	if (!validateHostToken({ eventId, token: hostToken })) throw new AuctionError(HOST_REQUIRED, 403);
+}
+
+/** Checks access, locks the lot's event, then reads the lot, so `fn` always sees its latest state. */
 function withLockedLot<T>(
 	lotId: string,
+	authorize: (eventId: string) => void,
 	fn: (tx: Tx, lot: Awaited<ReturnType<typeof readLot>>) => Promise<T>,
 ): Promise<T> {
 	return prisma.$transaction(async (tx) => {
 		const found = await tx.lot.findUnique({ where: { id: lotId } });
 		if (!found) throw new AuctionError("Team not found", 404);
+		authorize(found.eventId);
 		await lockEvent(tx, found.eventId);
 		return fn(tx, await readLot(tx, lotId));
 	});
@@ -79,11 +87,16 @@ async function requirePlayerInEvent(tx: Tx, playerId: string, eventId: string) {
 	if (!player || player.eventId !== eventId) throw new AuctionError("Invalid player");
 }
 
-export function openLot(lotId: string, input: { playerId: unknown; openingBidCents: unknown }) {
+export function openLot(
+	lotId: string,
+	hostToken: string | null,
+	input: { playerId: unknown; openingBidCents: unknown },
+) {
+	const hostOnly = (eventId: string) => requireHost(eventId, hostToken);
 	const playerId = requirePlayerId(input.playerId);
 	const amountCents = requireCents(input.openingBidCents);
 
-	return withLockedLot(lotId, async (tx, lot) => {
+	return withLockedLot(lotId, hostOnly, async (tx, lot) => {
 		if (lot.status !== "pending") {
 			throw new AuctionError(
 				`Team is already ${lot.status === "open" ? "open for bidding" : "sold"}. Please refresh the page to see the current status.`,
@@ -116,20 +129,25 @@ export function openLot(lotId: string, input: { playerId: unknown; openingBidCen
 	});
 }
 
+/** A player bids with their own invite token; without one, only the host may enter the bid. */
 export function placeBid(
 	lotId: string,
-	input: { playerId: unknown; amountCents: unknown; token?: unknown; asHost?: unknown },
+	hostToken: string | null,
+	input: { playerId: unknown; amountCents: unknown; token?: unknown },
 ) {
 	const playerId = requirePlayerId(input.playerId);
 	const amountCents = requireCents(input.amountCents);
 	const token = typeof input.token === "string" ? input.token.trim() : "";
-	// Host access is not authenticated yet, so this flag is only as trustworthy as the caller.
-	const asHost = input.asHost === true && !token;
-
-	return withLockedLot(lotId, async (tx, lot) => {
-		if (token && !validatePlayerToken({ eventId: lot.eventId, playerId, token })) {
-			throw new AuctionError("Invalid player token", 403);
+	const asHost = !token;
+	const authorize = (eventId: string) => {
+		if (token) {
+			if (!validatePlayerToken({ eventId, playerId, token })) throw new AuctionError("Invalid player token", 403);
+		} else if (!validateHostToken({ eventId, token: hostToken })) {
+			throw new AuctionError("Use your personal invite link to bid", 403);
 		}
+	};
+
+	return withLockedLot(lotId, authorize, async (tx, lot) => {
 		if (lot.status !== "open") throw new AuctionError("Lot not open");
 		if (lot.pausedAt) throw new AuctionError("Bidding is paused");
 
@@ -163,8 +181,8 @@ export function placeBid(
 	});
 }
 
-export function togglePause(lotId: string) {
-	return withLockedLot(lotId, async (tx, lot) => {
+export function togglePause(lotId: string, hostToken: string | null) {
+	return withLockedLot(lotId, (eventId) => requireHost(eventId, hostToken), async (tx, lot) => {
 		if (lot.status !== "open") throw new AuctionError("Lot must be open to pause/resume");
 		if (!lot.closesAt) throw new AuctionError("Lot has no closing time");
 
@@ -185,8 +203,8 @@ export function togglePause(lotId: string) {
 	});
 }
 
-export function sellLot(lotId: string) {
-	return withLockedLot(lotId, async (tx, lot) => {
+export function sellLot(lotId: string, hostToken: string | null) {
+	return withLockedLot(lotId, (eventId) => requireHost(eventId, hostToken), async (tx, lot) => {
 		if (lot.status !== "open") throw new AuctionError("Lot not open");
 		if (!lot.highBidderId) throw new AuctionError("No bid to accept");
 
@@ -218,7 +236,8 @@ export function sellLot(lotId: string) {
  * Reverses the most recent step. While a lot is open that is its latest bid (undoing the opening
  * bid returns the lot to pending); otherwise it is the latest sale, which reopens that lot.
  */
-export function undoLast(eventId: string) {
+export async function undoLast(eventId: string, hostToken: string | null) {
+	requireHost(eventId, hostToken);
 	return prisma.$transaction(async (tx) => {
 		if (!(await lockEvent(tx, eventId))) throw new AuctionError("Event not found", 404);
 		const openLot = await tx.lot.findFirst({ where: { eventId, status: "open" } });

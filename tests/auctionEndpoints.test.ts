@@ -14,15 +14,16 @@ import { POST as pauseRoute } from "../src/app/api/lots/[lotId]/pause/route";
 import { POST as acceptRoute } from "../src/app/api/lots/[lotId]/accept/route";
 import { POST as sellRoute } from "../src/app/api/lots/[lotId]/sell/route";
 import { POST as undoRoute } from "../src/app/api/events/[eventId]/undo/route";
-import { generatePlayerToken } from "../src/lib/playerToken";
+import { generateHostToken, generatePlayerToken } from "../src/lib/playerToken";
 
 const START = new Date("2026-01-10T20:00:00.000Z").getTime();
 const TIMER = 45;
 const EXTENSION = 17;
 
-const request = (body?: unknown) =>
+const request = (body?: unknown, headers: Record<string, string> = { "x-host-token": generateHostToken("e1") }) =>
 	new NextRequest("http://localhost/api", {
 		method: "POST",
+		headers,
 		body: body === undefined ? undefined : JSON.stringify(body),
 	});
 const read = async (res: Response) => ({ status: res.status, body: await res.json() });
@@ -30,8 +31,13 @@ const lotParams = (lotId: string) => ({ params: Promise.resolve({ lotId }) });
 
 const open = async (lotId: string, playerId: string, openingBidCents: number) =>
 	read(await openRoute(request({ playerId, openingBidCents }), lotParams(lotId)));
-const bid = async (lotId: string, playerId: unknown, amountCents: unknown, extra = {}) =>
-	read(await bidRoute(request({ playerId, amountCents, ...extra }), lotParams(lotId)));
+/** Bids through the player's own invite; see `hostBid` for bids the host enters. */
+const bid = async (lotId: string, playerId: string, amountCents: unknown, extra = {}) => {
+	const token = generatePlayerToken("e1", playerId.trim());
+	return read(await bidRoute(request({ playerId, amountCents, token, ...extra }, {}), lotParams(lotId)));
+};
+const hostBid = async (lotId: string, playerId: string, amountCents: unknown) =>
+	read(await bidRoute(request({ playerId, amountCents }), lotParams(lotId)));
 const pause = async (lotId: string) => read(await pauseRoute(request(), lotParams(lotId)));
 const accept = async (lotId: string) => read(await acceptRoute(request(), lotParams(lotId)));
 const sell = async (lotId: string) => read(await sellRoute(request(), lotParams(lotId)));
@@ -120,14 +126,13 @@ describe("bid", () => {
 
 	it("lets the host bid after the clock runs out and restarts the clock from now", async () => {
 		advance(TIMER + 60);
-		expect((await bid("l1", "ben", 1500, { asHost: true })).status).toBe(200);
+		expect((await hostBid("l1", "ben", 1500)).status).toBe(200);
 		expect(secondsLeft("l1")).toBe(EXTENSION);
 	});
 
 	it("does not let an invited player claim to be the host", async () => {
 		advance(TIMER + 60);
-		const token = generatePlayerToken("e1", "ben");
-		expect((await bid("l1", "ben", 1500, { asHost: true, token })).status).toBe(400);
+		expect((await bid("l1", "ben", 1500, { asHost: true })).status).toBe(400);
 	});
 
 	it("rejects bids while the clock is paused", async () => {
@@ -146,7 +151,7 @@ describe("bid", () => {
 	});
 
 	it("rejects a player from another event", async () => {
-		expect((await bid("l1", "stranger", 1500)).status).toBe(400);
+		expect((await hostBid("l1", "stranger", 1500)).status).toBe(400);
 	});
 
 	it("rejects a bad invite token", async () => {

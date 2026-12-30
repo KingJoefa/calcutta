@@ -75,6 +75,10 @@ export function createAuctionDb() {
 		return {
 			findUnique: first,
 			findFirst: first,
+			findMany: async (args: Row) => {
+				await yieldToOthers();
+				return query(table, args).map((row) => load(row, args.include)!);
+			},
 			create: async ({ data: values }: Row) => {
 				await yieldToOthers();
 				if (table === "sale" && data.sale.some((s) => s.lotId === values.lotId)) {

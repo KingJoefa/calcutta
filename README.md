@@ -39,8 +39,10 @@ A real-time Football Calcutta Style auction web application built with Next.js 1
 ## Views
 
 - **Home** (`/`) - Create new auction events
-- **Presenter Dashboard** (`/presenter/[eventId]`) - Unified host/admin control center (team import, auction management, timer controls)
-- **Audience View** (`/audience/[eventId]`) - Public view for bidding
+- **Presenter Dashboard** (`/presenter/[eventId]?hostKey=...`) - Unified host/admin control center (team import, auction management, timer controls). Opens only with the event's private host link
+- **Audience View** (`/audience/[eventId]`) - View-only for anyone; players bid through their personal invite link
+
+Host and invite links are signed with `PLAYER_TOKEN_SECRET`, which is required in production. To get the host link for an existing event, run `npm run host-link -- <eventId> <site address>` with the same secret the site uses.
 
 ## Tech Stack
 

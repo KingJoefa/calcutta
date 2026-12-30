@@ -28,7 +28,10 @@ In Vercel Dashboard → Your Project → Settings → Environment Variables:
 
 ```
 DATABASE_URL=postgresql://... (your Supabase connection string)
+PLAYER_TOKEN_SECRET=... (a long random value, e.g. from `openssl rand -hex 32`)
 ```
+
+`PLAYER_TOKEN_SECRET` signs host and invite links. Without it, production refuses to create events or accept host actions and bids. Changing it invalidates every link already sent.
 
 **Important**: Do NOT set `NEXT_PUBLIC_WS_PORT` - leave it unset so SSE is used.
 
@@ -51,8 +54,9 @@ Test:
 
 Your app is now live and shareable! Anyone with the link can:
 - View the auction (`/audience/[eventId]`)
-- Place bids in real-time
 - See updates instantly
+
+Bidding needs a player's personal invite link, and running the auction needs the private host link.
 
 ## 💰 Cost
 
