@@ -1,13 +1,24 @@
 "use client";
 
-import { useEffect, useState, useRef, useMemo } from "react";
+import { useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { useAuction } from "../client/useAuction";
+import { useLotClock } from "../client/useLotClock";
 import type { AuctionState } from "../server/auctionState";
-import { AuctionTimeline } from "./AuctionTimeline";
-import { MonitoringDashboard } from "./MonitoringDashboard";
-import { monitoredFetch } from "../lib/monitoring";
 import { audienceHref, presenterHref, resultsHref } from "../lib/auctionLinks";
-import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
+import { parseList, parseTeam } from "../lib/eventForm";
+import { money, parseDollars, plural } from "../lib/format";
+import { HOST_TOKEN_HEADER } from "../lib/hostHeader";
+import { PRICE_MOVED, priceJustMoved } from "../lib/quickBids";
+import { monitoredFetch } from "../lib/monitoring";
+import { MonitoringDashboard } from "./MonitoringDashboard";
+import { PlayerLinks } from "./PlayerLinks";
+import { SiteHeader } from "./SiteHeader";
+import { Clock, PriceSlab, TeamPanel, teamStyle } from "./Stage";
+import { TeamRow } from "./TeamRow";
+import styles from "./PresenterDashboard.module.css";
+
+const STEPS = [100, 500, 1000, 2500];
 
 export function PresenterDashboard({
 	eventId,
@@ -18,1568 +29,251 @@ export function PresenterDashboard({
 	hostToken: string;
 	initialState: AuctionState;
 }) {
-	const hostFetch = (url: string, options: RequestInit = {}) =>
-		monitoredFetch(url, { ...options, headers: { ...options.headers, "x-host-token": hostToken } });
-
-	const { state, status, secondsUntilNext, skipBreak } = useAuction(eventId, initialState);
-	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
-	const [isPaused, setIsPaused] = useState(false);
-	const [isMobile, setIsMobile] = useState(false);
-	const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
-	const [bidAmount, setBidAmount] = useState<number>(0);
-	const [bidInputValue, setBidInputValue] = useState<string>("");
-	const [showTeamImport, setShowTeamImport] = useState(initialState.lots.length === 0);
-	const [isSubmittingBid, setIsSubmittingBid] = useState(false);
-const [sidebarWidth, setSidebarWidth] = useState<number>(600); // Default width in pixels
-const [isResizing, setIsResizing] = useState(false);
-const [inviteLinks, setInviteLinks] = useState<Array<{ playerId: string; name: string; handle?: string | null; token: string }>>([]);
-const [loadingInvites, setLoadingInvites] = useState(false);
-const [showInviteLinks, setShowInviteLinks] = useState(false);
-const [copiedHostLink, setCopiedHostLink] = useState(false);
-const [copiedPlayerId, setCopiedPlayerId] = useState<string | null>(null);
-const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-const resizeStartXRef = useRef<number>(0);
-const resizeStartWidthRef = useRef<number>(0);
-const buzzerPlayedRef = useRef<boolean>(false);
-const warningPlayedRef = useRef<boolean>(false);
-const currentLotIdRef = useRef<string | null>(null);
-
-	const currentLot = state.currentLot;
-
-	// Initialize audio on first user interaction
-	useEffect(() => {
-		if (typeof window === "undefined") return;
-
-		const initOnClick = () => {
-			initAudio();
-			document.removeEventListener('click', initOnClick);
-		};
-
-		document.addEventListener('click', initOnClick);
-
-		return () => {
-			document.removeEventListener('click', initOnClick);
-		};
-	}, []);
-
-	// Reset buzzer flags when lot changes
-	useEffect(() => {
-		if (currentLot?.id !== currentLotIdRef.current) {
-			currentLotIdRef.current = currentLot?.id ?? null;
-			buzzerPlayedRef.current = false;
-			warningPlayedRef.current = false;
+	/** What the host typed; null follows the lowest allowed bid as the price moves. */
+	const [typed, setTyped] = useState<string | null>(null);
+	const [openerId, setOpenerId] = useState<string | null>(null);
+	const priceMovedAt = useRef(-Infinity);
+	const { state, status, secondsUntilNext, skipBreak } = useAuction(eventId, initialState, (message) => {
+		if (message.type === "bid_placed" || message.type === "undo_last") priceMovedAt.current = performance.now();
+		if (message.type === "lot_opened" || message.type === "lot_sold" || message.type === "undo_last") {
+			setTyped(null);
+			setOpenerId(null);
 		}
-	}, [currentLot?.id]);
+	});
+	const lot = state.currentLot;
+	const seconds = useLotClock(lot);
+	const debug = useSearchParams().has("debug");
+	const [teamList, setTeamList] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 
-	// Mobile responsiveness: stack panes on small screens (keep desktop unchanged)
-	useEffect(() => {
-		if (typeof window === "undefined") return;
-		const mq = window.matchMedia("(max-width: 900px)");
-		const update = () => setIsMobile(mq.matches);
-		update();
-		if (mq.addEventListener) mq.addEventListener("change", update);
-		else mq.addListener(update);
-		return () => {
-			if (mq.removeEventListener) mq.removeEventListener("change", update);
-			else mq.removeListener(update);
-		};
-	}, []);
-	
-	// Preview the next team once the break after a sale is over
-	const nextPendingLot =
-		secondsUntilNext === null && currentLot?.status === "pending" && state.soldLots.length > 0 ? currentLot : null;
+	const isOpen = lot?.status === "open";
+	const onBreak = secondsUntilNext !== null;
+	const paused = isOpen && lot.pausedAt !== null;
+	const nameOf = (id: string | null) => state.players.find((p) => p.id === id)?.name ?? "Unknown";
+	const lowest = (isOpen ? lot.currentBidCents : 0) + (state.ruleSet?.minIncrementCents ?? 100);
+	const amountCents = typed === null ? lowest : parseDollars(typed);
+	const amountOk = amountCents !== null && amountCents >= lowest;
+	const sold = state.soldLots;
+	const biggest = sold.reduce<(typeof sold)[number] | null>((top, s) => (top && top.amountCents >= s.amountCents ? top : s), null);
+	const unsold = state.lots.filter((l) => l.status !== "sold").length;
 
-	// Check if all teams are sold (all lots have status "sold")
-	const allTeamsSold = useMemo(() => {
-		return state.lots.length > 0 && state.lots.every((lot) => lot.status === "sold");
-	}, [state.lots]);
-	
-	const highBidder = currentLot?.highBidderId
-		? state.players.find((p) => p.id === currentLot.highBidderId)?.name ?? "Unknown"
-		: null;
-	
-	const isIntermission = secondsUntilNext !== null;
-
-	// Reset bid input when lot changes
-	useEffect(() => {
-		setBidAmount(0);
-		setBidInputValue("");
-		setSelectedPlayerId(null);
-		// Reset pause state when lot changes
-		setIsPaused(false);
-	}, [currentLot?.id]);
-
-	// Sync pause state from currentLot
-	useEffect(() => {
-		if (currentLot) {
-			setIsPaused(currentLot.pausedAt !== null);
-		} else {
-			setIsPaused(false);
-		}
-	}, [currentLot?.pausedAt]);
-
-	// Timer calculation with pause support
-	useEffect(() => {
-		// Clear any existing interval first to prevent overlapping
-		if (timerIntervalRef.current) {
-			clearInterval(timerIntervalRef.current);
-			timerIntervalRef.current = null;
-		}
-
-		if (!currentLot?.closesAt || currentLot.status !== "open") {
-			setTimeRemaining(null);
-			return;
-		}
-
-		const updateTimer = () => {
-			if (!currentLot.closesAt) {
-				setTimeRemaining(null);
-				return;
-			}
-
-			// If paused, calculate remaining time from when it was paused
-			if (currentLot.pausedAt) {
-				const pausedAt = new Date(currentLot.pausedAt).getTime();
-				const closesAt = new Date(currentLot.closesAt).getTime();
-				// Time remaining = closesAt - pausedAt (frozen at pause time)
-				const remaining = Math.max(0, Math.floor((closesAt - pausedAt) / 1000));
-				setTimeRemaining(remaining);
-				return;
-			}
-
-			// Not paused: calculate normally
-			const closesAt = new Date(currentLot.closesAt).getTime();
-			const now = Date.now();
-			const remaining = Math.max(0, Math.floor((closesAt - now) / 1000));
-			setTimeRemaining(remaining);
-
-			// Play warning beep at 10 seconds (once)
-			if (remaining === 10 && !warningPlayedRef.current && !currentLot.pausedAt) {
-				warningPlayedRef.current = true;
-				playWarningBeep();
-			}
-
-			// Play buzzer when timer expires (once)
-			if (remaining === 0 && !buzzerPlayedRef.current && !currentLot.pausedAt) {
-				buzzerPlayedRef.current = true;
-				playBuzzer();
-			}
-		};
-
-		updateTimer();
-		timerIntervalRef.current = setInterval(updateTimer, 100);
-
-		return () => {
-			if (timerIntervalRef.current) {
-				clearInterval(timerIntervalRef.current);
-				timerIntervalRef.current = null;
-			}
-		};
-	}, [currentLot?.closesAt, currentLot?.status, currentLot?.pausedAt]);
-
-	// Resize handler
-	useEffect(() => {
-		const handleMouseMove = (e: MouseEvent) => {
-			if (!isResizing) return;
-			const deltaX = e.clientX - resizeStartXRef.current;
-			const newWidth = Math.max(400, Math.min(1200, resizeStartWidthRef.current + deltaX));
-			setSidebarWidth(newWidth);
-		};
-
-		const handleMouseUp = () => {
-			setIsResizing(false);
-		};
-
-		if (isResizing) {
-			document.addEventListener("mousemove", handleMouseMove);
-			document.addEventListener("mouseup", handleMouseUp);
-			document.body.style.cursor = "col-resize";
-			document.body.style.userSelect = "none";
-		}
-
-		return () => {
-			document.removeEventListener("mousemove", handleMouseMove);
-			document.removeEventListener("mouseup", handleMouseUp);
-			document.body.style.cursor = "";
-			document.body.style.userSelect = "";
-		};
-	}, [isResizing]);
-
-	const handleResizeStart = (e: React.MouseEvent) => {
-		e.preventDefault();
-		setIsResizing(true);
-		resizeStartXRef.current = e.clientX;
-		resizeStartWidthRef.current = sidebarWidth;
-	};
-
-	const post = async (
-		url: string,
-		body?: unknown,
-		opts?: { label?: string; retry?: number },
-	): Promise<boolean> => {
-		const attempt = async (): Promise<{ ok: boolean; error?: string }> => {
-			const res = await hostFetch(url, {
+	const call = async (url: string, body: unknown, fallback: string) => {
+		if (busy) return false;
+		setBusy(true);
+		setError(null);
+		try {
+			const res = await monitoredFetch(url, {
 				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: body ? JSON.stringify(body) : undefined,
+				headers: { "content-type": "application/json", [HOST_TOKEN_HEADER]: hostToken },
+				body: JSON.stringify(body),
 			});
-			if (res.ok) return { ok: true };
-			const e = await res.json().catch(() => ({}));
-			return { ok: false, error: e.error || e.details || res.statusText || "Request failed" };
-		};
-
-		const { ok, error } = await attempt();
-		if (ok) return true;
-
-		if (opts?.retry && opts.retry > 0) {
-			await new Promise((r) => setTimeout(r, 400));
-			const second = await attempt();
-			if (second.ok) return true;
-			const label = opts.label ? `${opts.label}: ` : "";
-			alert(`${label}${second.error ?? error ?? "Request failed"}`);
-			return false;
+			if (res.ok) return true;
+			setError((await res.json().catch(() => ({}))).error || fallback);
+		} catch {
+			setError("We lost the connection, so we can’t tell if that went through. Check the screen before you try again.");
+		} finally {
+			setBusy(false);
 		}
-
-		const label = opts?.label ? `${opts.label}: ` : "";
-		alert(`${label}${error ?? "Request failed"}`);
 		return false;
 	};
 
-	const loadInviteLinks = async () => {
-		try {
-			setLoadingInvites(true);
-			const res = await hostFetch(`/api/events/${eventId}/player-links`);
-			if (!res.ok) throw new Error("Failed to fetch links");
-			const data = await res.json();
-			setInviteLinks(data.players ?? []);
-		} catch (err) {
-			console.error(err);
-			alert("Could not load invite links");
-		} finally {
-			setLoadingInvites(false);
-		}
-	};
-
-	const handleToggleInviteLinks = async () => {
-		if (showInviteLinks) {
-			setShowInviteLinks(false);
+	const placeBid = async (playerId: string, tappedAt: number) => {
+		if (!lot || !amountOk) return;
+		if (typed === null && priceJustMoved(priceMovedAt.current, tappedAt)) {
+			setError(PRICE_MOVED);
 			return;
 		}
-		if (inviteLinks.length === 0) {
-			await loadInviteLinks();
-		}
-		setShowInviteLinks(true);
+		if (await call(`/api/lots/${lot.id}/bid`, { playerId, amountCents }, "That bid didn’t go through. Try again.")) setTyped(null);
+	};
+	const openTeam = async () => {
+		if (!lot || !openerId || !amountOk) return;
+		const opened = await call(`/api/lots/${lot.id}/open`, { playerId: openerId, openingBidCents: amountCents }, "The team didn’t open. Try again.");
+		if (opened) setOpenerId(null);
+	};
+	const importTeams = async () => {
+		const teams = parseList(teamList).map(parseTeam);
+		if (await call(`/api/events/${eventId}/import-teams`, { teams }, "The teams weren’t added.")) window.location.reload();
 	};
 
-	const copyLink = async (playerId: string, token: string) => {
-		const url = `${window.location.origin}${audienceHref(eventId, { playerId, token })}`;
-		try {
-			await navigator.clipboard.writeText(url);
-			setCopiedPlayerId(playerId);
-			setTimeout(() => setCopiedPlayerId((prev) => (prev === playerId ? null : prev)), 1500);
-		} catch {
-			alert(url);
-		}
-	};
-
-	const copyHostLink = async () => {
-		const url = `${window.location.origin}${presenterHref(eventId, hostToken)}`;
-		try {
-			await navigator.clipboard.writeText(url);
-			setCopiedHostLink(true);
-			setTimeout(() => setCopiedHostLink(false), 1500);
-		} catch {
-			alert("Could not copy the host link. Allow clipboard access and try again.");
-		}
-	};
-
-	const handleBid = async (playerId: string, amountCents: number) => {
-		if (!currentLot || currentLot.status !== "open" || isSubmittingBid) return;
-		
-		// Basic client-side check (but don't show alert - let API handle validation with current data)
-		const minBid = currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100);
-		if (amountCents < minBid) {
-			// Don't show alert here - the API will return a more accurate error with current bid info
-			// Just prevent the call if obviously too low
-			return;
-		}
-
-		setIsSubmittingBid(true);
-		const success = await post(
-			`/api/lots/${currentLot.id}/bid`,
-			{
-				playerId,
-				amountCents,
-			},
-			{ label: "Place bid", retry: 1 },
-		);
-		setIsSubmittingBid(false);
-		
-		if (success) {
-			setBidAmount(0);
-			setBidInputValue("");
-			setSelectedPlayerId(null);
-		}
-	};
-
-	const handleImportTeams = async () => {
-		const textarea = document.getElementById("team-import-textarea") as HTMLTextAreaElement;
-		if (!textarea) return;
-		
-		const teams = textarea.value
-			.split("\n")
-			.map((s) => s.trim())
-			.filter(Boolean)
-			.map((line) => {
-				const seedMatch = line.match(/^(.+?)\s*\(([A-Z]+)\s*#(\d+)\)$/);
-				if (seedMatch) {
-					return {
-						name: seedMatch[1].trim(),
-						region: seedMatch[2],
-						seed: parseInt(seedMatch[3], 10),
-					};
-				}
-				return { name: line };
-			});
-
-		if (teams.length === 0) {
-			alert("Please enter at least one team");
-			return;
-		}
-
-		const success = await post(`/api/events/${eventId}/import-teams`, { teams });
-		if (success) {
-			window.location.reload();
-		}
-	};
-
-	const handlePauseToggle = async () => {
-		if (!currentLot || currentLot.status !== "open") return;
-
-		try {
-			const res = await hostFetch(`/api/lots/${currentLot.id}/pause`, {
-				method: "POST",
-			});
-
-			if (!res.ok) {
-				const error = await res.json().catch(() => ({}));
-				alert(error.error || "Failed to pause/resume timer");
-				return;
-			}
-
-			// The next poll brings the new state
-		} catch (err) {
-			console.error("Error toggling pause:", err);
-			alert("Failed to pause/resume timer");
-		}
-	};
-
-	const handleDownloadRecap = async () => {
-		try {
-			const res = await hostFetch(`/api/events/${eventId}/recap`);
-			if (!res.ok) {
-				const error = await res.json().catch(() => ({}));
-				alert(error.error || "Failed to download recap");
-				return;
-			}
-
-			// Get the CSV content as blob
-			const blob = await res.blob();
-			const url = window.URL.createObjectURL(blob);
-			const a = document.createElement("a");
-			a.href = url;
-			a.download = `recap-${eventId}-${new Date().toISOString().split("T")[0]}.csv`;
-			document.body.appendChild(a);
-			a.click();
-			document.body.removeChild(a);
-			window.URL.revokeObjectURL(url);
-		} catch (err) {
-			console.error("Error downloading recap:", err);
-			alert("Failed to download recap CSV");
-		}
-	};
-
-	const formatTime = (seconds: number | null) => {
-		if (seconds === null) return "--:--";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${secs.toString().padStart(2, "0")}`;
-	};
-
-	const teamDisplay = currentLot?.team.seed
-		? `${currentLot.team.name} (${currentLot.team.region} #${currentLot.team.seed})`
-		: currentLot?.team.name ?? "No team";
+	const amountField = (
+		<div className="field">
+			<label htmlFor="amount">{isOpen ? "Bid amount" : "Opening bid"}</label>
+			<div className={styles.amount}>
+				<span aria-hidden="true">$</span>
+				<input
+					id="amount"
+					className="input num"
+					inputMode="decimal"
+					autoComplete="off"
+					value={typed ?? String(lowest / 100)}
+					onChange={(e) => setTyped(e.target.value)}
+					aria-describedby="amount-hint"
+				/>
+				<button type="button" className="chip" onClick={() => setTyped(null)}>Lowest</button>
+			</div>
+			<div className={styles.steps}>
+				{STEPS.map((step) => (
+					<button key={step} type="button" className="chip" aria-label={`Add ${money(step)}`} onClick={() => setTyped(String(((amountCents ?? lowest) + step) / 100))}>
+						+{money(step)}
+					</button>
+				))}
+			</div>
+			<p id="amount-hint" className={amountOk ? "hint" : "bad"}>{money(lowest)} or more</p>
+		</div>
+	);
 
 	return (
-		<div
-			style={{
-				display: "flex",
-				flexDirection: "column",
-				height: "100vh",
-				backgroundColor: "#0a0a0a",
-				color: "#e5e5e5",
-				fontFamily: "system-ui, -apple-system, sans-serif",
-			}}
-		>
-			{/* Reconnection banner */}
-			{status === "reconnecting" && (
-				<div
-					style={{
-						padding: "12px 24px",
-						backgroundColor: "#f59e0b",
-						color: "#000",
-						textAlign: "center",
-						fontSize: "14px",
-						fontWeight: 600,
-						display: "flex",
-						alignItems: "center",
-						justifyContent: "center",
-						gap: "8px",
-					}}
-				>
-					<svg
-						width="16"
-						height="16"
-						viewBox="0 0 16 16"
-						fill="none"
-						xmlns="http://www.w3.org/2000/svg"
-					>
-						<path
-							d="M8 4v4m0 4h.01M15 8a7 7 0 11-14 0 7 7 0 0114 0z"
-							stroke="currentColor"
-							strokeWidth="2"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-						/>
-					</svg>
-					{"Reconnecting..."}
-				</div>
-			)}
-			<AuctionTimeline
-				currentStep="auction"
-				auctionHref={presenterHref(eventId, hostToken)}
-				resultsHref={resultsHref(eventId, { hostToken })}
+		<>
+			<SiteHeader
+				links={[
+					{ label: "Host", href: presenterHref(eventId, hostToken), current: true },
+					{ label: "Results", href: resultsHref(eventId, { hostToken }) },
+				]}
 			/>
-			<div
-				style={{
-					display: "flex",
-					flex: 1,
-					flexDirection: isMobile ? "column" : "row",
-					overflow: isMobile ? "auto" : "hidden",
-				}}
-			>
-			{/* Left Control Panel */}
-			<div
-				style={{
-					width: isMobile ? "100%" : `${sidebarWidth}px`,
-					minWidth: isMobile ? "unset" : "400px",
-					maxWidth: isMobile ? "unset" : "1200px",
-					borderRight: isMobile ? "none" : "1px solid #1f1f1f",
-					borderBottom: isMobile ? "1px solid #1f1f1f" : "none",
-					display: "flex",
-					flexDirection: "column",
-					backgroundColor: "#111111",
-					flexShrink: 0,
-				}}
-			>
-				<div style={{ padding: isMobile ? "16px" : "32px", borderBottom: "1px solid #1f1f1f" }}>
-					<h1 style={{ margin: 0, fontSize: "24px", fontWeight: 600, color: "#f5f5f5" }}>
-						{state.event.name}
-					</h1>
-					<div style={{ marginTop: "8px", fontSize: "14px", color: "#888", textTransform: "uppercase", letterSpacing: "0.5px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-						<span>Host Dashboard</span>
-						<button
-							type="button"
-							onClick={copyHostLink}
-							title="Your private key to run this auction from another device. Do not share it."
-							style={{ background: "none", border: "1px solid #444", borderRadius: "6px", color: "#aaa", fontSize: "12px", padding: "4px 8px", cursor: "pointer" }}
-						>
-							{copiedHostLink ? "Copied" : "Copy host link"}
-						</button>
-						<a
-							href={audienceHref(eventId)}
-							target="_blank"
-							rel="noopener noreferrer"
-							style={{
-								display: "flex",
-								alignItems: "center",
-								gap: "6px",
-								textDecoration: "none",
-								color: "#666",
-								fontSize: "12px",
-								fontFamily: "monospace",
-								textTransform: "none",
-								letterSpacing: "0",
-								cursor: "pointer",
-								transition: "color 0.2s",
-							}}
-							onMouseOver={(e) => {
-								e.currentTarget.style.color = "#888";
-							}}
-							onMouseOut={(e) => {
-								e.currentTarget.style.color = "#666";
-							}}
-						>
-							<span>ID {eventId}</span>
-							<svg
-								width="12"
-								height="12"
-								viewBox="0 0 12 12"
-								fill="none"
-								xmlns="http://www.w3.org/2000/svg"
-								style={{ opacity: 0.6 }}
-							>
-								<path
-									d="M2 2h8v8M10 2L2 10"
-									stroke="currentColor"
-									strokeWidth="1.5"
-									strokeLinecap="round"
-									strokeLinejoin="round"
-								/>
-							</svg>
-						</a>
+			{status === "reconnecting" && <p role="status" className="notice">Lost the connection. Reconnecting, so prices may be out of date.</p>}
+			<main className={styles.layout}>
+				<div className={styles.left}>
+					<div className={styles.title}>
+						<h1>{state.event.name}</h1>
+						<p className="hint">
+							{sold.length} of {plural(state.lots.length, "team")} sold, {money(sold.reduce((sum, s) => sum + s.amountCents, 0))} in sales
+						</p>
 					</div>
-					{/* Only show download button when all teams are sold */}
-					{allTeamsSold && (
-						<div style={{ marginTop: "16px" }}>
-							<button
-								onClick={handleDownloadRecap}
-								style={{
-									padding: "8px 16px",
-									backgroundColor: "#2563eb",
-									color: "#fff",
-									border: "none",
-									borderRadius: "6px",
-									fontSize: "13px",
-									fontWeight: 600,
-									cursor: "pointer",
-									display: "flex",
-									alignItems: "center",
-									gap: "8px",
-									transition: "background-color 0.2s",
-									width: "100%",
-								}}
-								onMouseOver={(e) => {
-									e.currentTarget.style.backgroundColor = "#1d4ed8";
-								}}
-								onMouseOut={(e) => {
-									e.currentTarget.style.backgroundColor = "#2563eb";
-								}}
-								title="Download full ledger recap CSV with player spending, teams won, ante paid, and net amounts owed"
-							>
-								<svg
-									width="16"
-									height="16"
-									viewBox="0 0 16 16"
-									fill="none"
-									xmlns="http://www.w3.org/2000/svg"
-								>
-									<path
-										d="M8 10L5 7h2V3h2v4h2L8 10zM3 12h10v2H3v-2z"
-										fill="currentColor"
-									/>
-								</svg>
-								Download Recap CSV
-							</button>
-							<div style={{ marginTop: "6px", fontSize: "11px", color: "#666", lineHeight: 1.4 }}>
-								Full ledger recap: player spending, teams won, ante paid, net amounts
-							</div>
-						</div>
-					)}
-					<div style={{ marginTop: "16px", display: "flex", flexDirection: "column", gap: "8px" }}>
-						<button
-							onClick={handleToggleInviteLinks}
-							disabled={loadingInvites}
-							style={{
-								padding: "10px 12px",
-								borderRadius: "8px",
-								border: "1px solid #2a2a2a",
-								backgroundColor: "#1a1a1a",
-								color: "#e5e5e5",
-								cursor: "pointer",
-								fontSize: "13px",
-								textAlign: "left",
-							}}
-						>
-							{loadingInvites ? "Loading invite links..." : showInviteLinks ? "Hide player invite links" : "Show player invite links"}
-						</button>
-						{showInviteLinks && inviteLinks.length > 0 && (
-							<div style={{ display: "grid", gap: "6px" }}>
-								{inviteLinks.map((p) => (
-									<button
-										key={p.playerId}
-										onClick={() => copyLink(p.playerId, p.token)}
-										style={{
-											textAlign: "left",
-											padding: "8px 10px",
-											borderRadius: "8px",
-											border: "1px solid #2f2f2f",
-											backgroundColor: "#0f172a",
-											color: "#e5e5e5",
-											fontSize: "13px",
-											cursor: "pointer",
-										}}
-									>
-										<span style={{ fontWeight: 600 }}>{p.name}</span>{" "}
-										{p.handle ? <span style={{ color: "#9ca3af" }}>{p.handle}</span> : null} — click to copy invite link
-										{copiedPlayerId === p.playerId && (
-											<span style={{ color: "#22c55e", fontWeight: 700, marginLeft: "8px" }}>Copied!</span>
-										)}
-									</button>
-								))}
-							</div>
-						)}
-						{showInviteLinks && inviteLinks.length > 0 && (
-							<button
-								onClick={() => setShowInviteLinks(false)}
-								style={{
-									padding: "6px 10px",
-									borderRadius: "6px",
-									border: "1px solid #2a2a2a",
-									backgroundColor: "#1a1a1a",
-									color: "#9ca3af",
-									fontSize: "11px",
-									cursor: "pointer",
-									marginTop: "4px",
-									textAlign: "left",
-								}}
-							>
-								Collapse list
-							</button>
-						)}
-					</div>
-				</div>
-
-				<div style={{ padding: isMobile ? "16px" : "32px", flex: 1, display: "flex", flexDirection: "column", gap: isMobile ? "20px" : "32px", overflowY: "auto" }}>
-					{/* Current Team */}
-					<div>
-						<div style={{ fontSize: "12px", color: "#888", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							Current Team
-						</div>
-						<div style={{ fontSize: "28px", fontWeight: 700, color: "#fff", lineHeight: 1.2 }}>
-							{teamDisplay}
-						</div>
-						{currentLot?.team.bracket && (
-							<div style={{ marginTop: "4px", fontSize: "14px", color: "#aaa" }}>
-								{currentLot.team.bracket}
-							</div>
-						)}
-					</div>
-
-					{/* Current Bid */}
-					<div>
-						<div style={{ fontSize: "12px", color: "#888", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							Current Bid
-						</div>
-						<div style={{ fontSize: "48px", fontWeight: 700, color: "#4ade80", lineHeight: 1 }}>
-							${((currentLot?.currentBidCents ?? 0) / 100).toFixed(2)}
-						</div>
-						{highBidder && (
-							<div style={{ marginTop: "8px", fontSize: "16px", color: "#ccc" }}>
-								High Bidder: <span style={{ fontWeight: 600 }}>{highBidder}</span>
-							</div>
-						)}
-					</div>
-
-					{/* Timer */}
-					<div>
-						<div style={{ fontSize: "12px", color: "#888", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							{secondsUntilNext !== null ? "Next Team In" : "Time Remaining"}
-						</div>
-						<div
-							style={{
-								fontSize: "64px",
-								fontWeight: 700,
-								color: secondsUntilNext !== null 
-									? "#4ade80" 
-									: timeRemaining !== null && timeRemaining < 10 
-										? "#ef4444" 
-										: "#60a5fa",
-								lineHeight: 1,
-								fontVariantNumeric: "tabular-nums",
-							}}
-						>
-							{secondsUntilNext !== null ? `${secondsUntilNext}s` : formatTime(timeRemaining)}
-						</div>
-					</div>
-
-					{/* Up Next Preview - Only show after countdown finishes, hide when lot is open */}
-					{nextPendingLot && (
-						<div
-							style={{
-								padding: "16px",
-								backgroundColor: "#1a1a1a",
-								borderRadius: "8px",
-								border: "1px solid #333",
-								borderLeft: "3px solid #4ade80",
-							}}
-						>
-							<div style={{ fontSize: "11px", color: "#888", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-								Up Next
-							</div>
-							<div style={{ fontSize: "18px", fontWeight: 600, color: "#fff", lineHeight: 1.2 }}>
-								{nextPendingLot.team.seed
-									? `${nextPendingLot.team.name} (${nextPendingLot.team.region} #${nextPendingLot.team.seed})`
-									: nextPendingLot.team.name}
-							</div>
-							{nextPendingLot.team.bracket && (
-								<div style={{ marginTop: "4px", fontSize: "12px", color: "#aaa" }}>
-									{nextPendingLot.team.bracket}
-								</div>
+					{lot && (
+						<div className={styles.stage}>
+							<TeamPanel as="h2" team={lot.team} top={`Team ${lot.orderIndex + 1} of ${state.lots.length}`} />
+							{isOpen ? (
+								<>
+									<Clock seconds={seconds} calm={paused} label={paused ? "Paused" : seconds === 0 ? "Time’s up" : "Time left"} />
+									<PriceSlab name={lot.highBidderId ? `${nameOf(lot.highBidderId)} leads` : "No bids yet"} price={money(lot.currentBidCents)} />
+								</>
+							) : lot.status === "sold" ? (
+								<>
+									<PriceSlab name={`Sold to ${nameOf(lot.highBidderId)}`} price={money(lot.currentBidCents)} />
+									<Clock calm label="Break ends in" seconds={secondsUntilNext} />
+								</>
+							) : (
+								<p className={styles.ready}>Up next. Open the bidding when everyone’s ready.</p>
 							)}
 						</div>
 					)}
-
-					{/* Players List */}
-					<div>
-						<div style={{ fontSize: "12px", color: "#888", marginBottom: "12px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							Players ({state.players.length})
+					{!lot && biggest && (
+						<div className={styles.finale} style={teamStyle(biggest.teamName)}>
+							<p>Biggest buy of the night</p>
+							<p className="display">{biggest.teamName}</p>
+							<p><strong>{biggest.playerName}</strong> paid <strong className="num">{money(biggest.amountCents)}</strong></p>
 						</div>
-						<div style={{ display: "flex", flexWrap: "wrap", gap: "8px", maxHeight: "140px", overflowY: "auto" }}>
-							{state.players.map((player) => {
-								const isHighBidder = player.id === currentLot?.highBidderId;
-								const isSelected = selectedPlayerId === player.id;
-								const minBid = currentLot?.status === "open" 
-									? (currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100))
-									: 0;
-								
-								const canSelect = currentLot?.status === "open" || currentLot?.status === "pending";
-								
-								// Priority: Selected (green) > High Bidder (yellow) > Default
-								// Only show one state at a time
-								const showAsSelected = isSelected && !isHighBidder;
-								const showAsHighBidder = isHighBidder && !isSelected;
-								
-								return (
-									<button
-										key={player.id}
-										onClick={() => {
-											if (canSelect) {
-												// Toggle: if clicking the same player, deselect; otherwise select the new one
-												if (selectedPlayerId === player.id) {
-													setSelectedPlayerId(null);
-													setBidAmount(0);
-												} else {
-													// Select this player (deselects any previous selection automatically)
-													setSelectedPlayerId(player.id);
-													if (currentLot?.status === "pending") {
-														const minOpeningBid = state.ruleSet?.minIncrementCents ?? 100;
-														setBidAmount(minOpeningBid);
-														setBidInputValue((minOpeningBid / 100).toFixed(2));
-													} else if (currentLot?.status === "open") {
-														setBidAmount(minBid);
-														setBidInputValue((minBid / 100).toFixed(2));
-													}
-												}
-											}
-										}}
-										style={{
-											padding: "10px 16px",
-											backgroundColor: showAsSelected 
-												? "#2a3a2a" 
-												: showAsHighBidder 
-													? "#2a2a1a" // Yellow tint background
-													: "#2a2a2a",
-											border: showAsSelected 
-												? "2px solid #4ade80" // Green border for selected
-												: showAsHighBidder 
-													? "2px solid #fbbf24" // Yellow border for high bidder
-													: "1px solid #444",
-											borderRadius: "8px",
-											fontSize: "14px",
-											color: showAsSelected 
-												? "#4ade80" // Green text for selected
-												: showAsHighBidder 
-													? "#fbbf24" // Yellow text for high bidder
-													: "#e5e5e5",
-											fontWeight: (showAsSelected || showAsHighBidder) ? 600 : 400,
-											cursor: canSelect ? "pointer" : "default",
-											transition: "all 0.2s",
-											boxShadow: showAsSelected 
-												? "0 2px 8px rgba(74, 222, 128, 0.2)" 
-												: showAsHighBidder 
-													? "0 2px 8px rgba(251, 191, 36, 0.2)" 
-													: "none",
-										}}
-										onMouseOver={(e) => {
-											if (canSelect && !showAsSelected) {
-												if (showAsHighBidder) {
-													e.currentTarget.style.backgroundColor = "#2a2a1a";
-													e.currentTarget.style.borderColor = "#fbbf24";
-												} else {
-													e.currentTarget.style.backgroundColor = "#333";
-													e.currentTarget.style.borderColor = "#555";
-												}
-												e.currentTarget.style.transform = "translateY(-1px)";
-											}
-										}}
-										onMouseOut={(e) => {
-											if (!showAsSelected) {
-												if (showAsHighBidder) {
-													e.currentTarget.style.backgroundColor = "#2a2a1a";
-													e.currentTarget.style.borderColor = "#fbbf24";
-												} else {
-													e.currentTarget.style.backgroundColor = "#2a2a2a";
-													e.currentTarget.style.borderColor = "#444";
-												}
-												e.currentTarget.style.transform = "translateY(0)";
-											}
-										}}
-									>
-										{player.name}
-									</button>
-								);
-							})}
-						</div>
-					</div>
+					)}
+				</div>
 
-					{/* Team Import Section (if no teams) */}
-					{showTeamImport && (
-						<div style={{ marginTop: "24px", padding: "20px", backgroundColor: "#1a1a1a", borderRadius: "8px", border: "1px solid #333" }}>
-							<div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "12px", color: "#fff" }}>
-								Import Teams
+				<div className={styles.controls}>
+					{error && (
+						<p role="alert" className="notice">
+							{error} <button type="button" onClick={() => setError(null)}>Dismiss</button>
+						</p>
+					)}
+
+					{state.lots.length === 0 ? (
+						<section>
+							<h2 className="display">Add the teams</h2>
+							<div className="field">
+								<label htmlFor="team-list">One team per line</label>
+								<textarea id="team-list" className="input" rows={8} value={teamList} onChange={(e) => setTeamList(e.target.value)} placeholder={"Buffalo Bills (AFC #2)\nChicago Bears (NFC #2)"} />
+								<p className="hint">They’ll come up for bid in random order.</p>
 							</div>
-							<textarea
-								id="team-import-textarea"
-								rows={6}
-								placeholder="Kansas City Chiefs (AFC #1)&#10;Buffalo Bills (AFC #2)&#10;..."
-								style={{
-									width: "100%",
-									padding: "12px",
-									backgroundColor: "#0a0a0a",
-									color: "#e5e5e5",
-									border: "1px solid #333",
-									borderRadius: "6px",
-									fontSize: "14px",
-									fontFamily: "inherit",
-									resize: "vertical",
-								}}
-							/>
-							<button
-								onClick={handleImportTeams}
-								style={{
-									marginTop: "12px",
-									padding: "10px 20px",
-									backgroundColor: "#4ade80",
-									color: "#000",
-									border: "none",
-									borderRadius: "6px",
-									fontSize: "14px",
-									fontWeight: 600,
-									cursor: "pointer",
-									width: "100%",
-								}}
-							>
-								Import & Randomize Teams
+							<button type="button" className="btn btn-hot" disabled={busy || !teamList.trim()} onClick={() => void importTeams()}>Add teams</button>
+						</section>
+					) : isOpen ? (
+						<section>
+							<button type="button" className={seconds === 0 ? "btn btn-hot" : "btn"} disabled={busy || !lot.highBidderId} onClick={() => void call(`/api/lots/${lot.id}/accept`, {}, "The team wasn’t sold.")}>
+								{!lot.highBidderId ? "No bids yet" : `${seconds === 0 ? "Sell" : "Sell now"} to ${nameOf(lot.highBidderId)} for ${money(lot.currentBidCents)}`}
 							</button>
-						</div>
-					)}
-
-					{/* Quick Bid Section (when team is open) */}
-					{currentLot && currentLot.status === "open" && (
-						<div style={{ marginTop: "auto", padding: "24px", backgroundColor: "#1a1a1a", borderRadius: "12px", border: "1px solid #333" }}>
-							<div style={{ fontSize: "14px", fontWeight: 600, marginBottom: "16px", color: "#fff", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-								Quick Bid
-							</div>
-							{/* Bid Amount Input */}
-							<div style={{ marginBottom: "12px" }}>
-								<input
-									type="text"
-									inputMode="decimal"
-									value={bidInputValue}
-									onChange={(e) => {
-										const val = e.target.value;
-										// Allow empty string, numbers, and one decimal point
-										if (val === "" || /^\d*\.?\d*$/.test(val)) {
-											setBidInputValue(val);
-											// Update bidAmount in cents for validation
-											const numVal = parseFloat(val) || 0;
-											setBidAmount(Math.round(numVal * 100));
-										}
-									}}
-									onBlur={() => {
-										// Format the value on blur
-										if (bidInputValue) {
-											const numVal = parseFloat(bidInputValue);
-											if (!isNaN(numVal) && numVal > 0) {
-												setBidInputValue(numVal.toFixed(2));
-											} else {
-												setBidInputValue("");
-											}
-										}
-									}}
-									placeholder={`Min: $${((currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100)) / 100).toFixed(2)}`}
-									style={{
-										width: "100%",
-										padding: "10px",
-										backgroundColor: "#0a0a0a",
-										color: "#e5e5e5",
-										border: "1px solid #333",
-										borderRadius: "6px",
-										fontSize: "16px",
-										fontFamily: "inherit",
-									}}
-								/>
-								<div style={{ display: "flex", gap: "8px", marginTop: "8px" }}>
-									<button
-										onClick={() => {
-											const minBid = currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100);
-											setBidAmount(minBid);
-											setBidInputValue((minBid / 100).toFixed(2));
-										}}
-										style={{
-											flex: 1,
-											padding: "8px",
-											backgroundColor: "#2a2a2a",
-											color: "#e5e5e5",
-											border: "1px solid #444",
-											borderRadius: "4px",
-											fontSize: "12px",
-											cursor: "pointer",
-										}}
-									>
-										Min
-									</button>
-									<button
-										onClick={() => {
-											setBidAmount((b) => {
-												const newAmount = b + 100;
-												setBidInputValue((newAmount / 100).toFixed(2));
-												return newAmount;
-											});
-										}}
-										style={{
-											flex: 1,
-											padding: "8px",
-											backgroundColor: "#2a2a2a",
-											color: "#e5e5e5",
-											border: "1px solid #444",
-											borderRadius: "4px",
-											fontSize: "12px",
-											cursor: "pointer",
-										}}
-									>
-										+$1
-									</button>
-									<button
-										onClick={() => {
-											setBidAmount((b) => {
-												const newAmount = b + 500;
-												setBidInputValue((newAmount / 100).toFixed(2));
-												return newAmount;
-											});
-										}}
-										style={{
-											flex: 1,
-											padding: "8px",
-											backgroundColor: "#2a2a2a",
-											color: "#e5e5e5",
-											border: "1px solid #444",
-											borderRadius: "4px",
-											fontSize: "12px",
-											cursor: "pointer",
-										}}
-									>
-										+$5
-									</button>
-									<button
-										onClick={() => {
-											setBidAmount((b) => {
-												const newAmount = b + 1000;
-												setBidInputValue((newAmount / 100).toFixed(2));
-												return newAmount;
-											});
-										}}
-										style={{
-											flex: 1,
-											padding: "8px",
-											backgroundColor: "#2a2a2a",
-											color: "#e5e5e5",
-											border: "1px solid #444",
-											borderRadius: "4px",
-											fontSize: "12px",
-											cursor: "pointer",
-										}}
-									>
-										+$10
-									</button>
-								</div>
-							</div>
-							{/* Player Buttons - for placing bids */}
-							<div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "8px", maxHeight: "200px", overflowY: "auto" }}>
-								{state.players.map((player) => {
-									const isSelected = selectedPlayerId === player.id;
-									const minBid = currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100);
-									const canBid = bidAmount >= minBid;
-									return (
-										<button
-											key={player.id}
-											onClick={() => {
-												if (isSubmittingBid) return;
-												if (bidAmount >= minBid) {
-													handleBid(player.id, bidAmount);
-												} else {
-													// If bid amount is too low, select player and set to minimum
-													setSelectedPlayerId(player.id);
-													setBidAmount(minBid);
-													setBidInputValue((minBid / 100).toFixed(2));
-												}
-											}}
-											disabled={isSubmittingBid}
-											style={{
-												padding: "12px",
-												backgroundColor: isSelected ? "#2a3a2a" : "#2a2a2a",
-												color: isSelected ? "#4ade80" : "#e5e5e5",
-												border: isSelected ? "2px solid #4ade80" : "1px solid #444",
-												borderRadius: "6px",
-												fontSize: "14px",
-												fontWeight: isSelected ? 600 : 500,
-												cursor: isSubmittingBid ? "wait" : "pointer",
-												opacity: isSubmittingBid ? 0.5 : (canBid ? 1 : 0.7),
-												transition: "all 0.2s",
-											}}
-											onMouseOver={(e) => {
-												if (!isSelected) {
-													e.currentTarget.style.backgroundColor = "#333";
-													e.currentTarget.style.borderColor = "#555";
-												}
-											}}
-											onMouseOut={(e) => {
-												if (!isSelected) {
-													e.currentTarget.style.backgroundColor = "#2a2a2a";
-													e.currentTarget.style.borderColor = "#444";
-												}
-											}}
-										>
-											{player.name}
-										</button>
-									);
-								})}
-							</div>
-						</div>
-					)}
-
-					{/* Host Controls */}
-					<div style={{ marginTop: "24px", display: "flex", flexDirection: "column", gap: "12px" }}>
-						{currentLot && (
-							<>
-								{isIntermission && (
-									<div
-										style={{
-											padding: "12px",
-											border: "1px solid #333",
-											borderRadius: "8px",
-											backgroundColor: "#0a0a0a",
-											color: "#e5e5e5",
-										}}
-									>
-										<div style={{ fontWeight: 700, marginBottom: "6px" }}>Intermission</div>
-										<div style={{ color: "#a3a3a3", marginBottom: "10px" }}>
-											Next team available in <span style={{ color: "#f59e0b", fontWeight: 700 }}>{secondsUntilNext}s</span>
-										</div>
-										<button
-											onClick={skipBreak}
-											style={{
-												padding: "10px 14px",
-												backgroundColor: "#2a2a2a",
-												color: "#e5e5e5",
-												border: "1px solid #444",
-												borderRadius: "8px",
-												fontSize: "14px",
-												fontWeight: 600,
-												cursor: "pointer",
-											}}
-										>
-											Skip Break (Show Next Team)
-										</button>
-									</div>
-								)}
-								{currentLot.status !== "open" ? (
-									<>
-										{/* Opening Bid Input (when team is pending) */}
-										<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-											<input
-												type="text"
-												inputMode="decimal"
-												value={bidInputValue}
-												onChange={(e) => {
-													const val = e.target.value;
-													// Allow empty string, numbers, and one decimal point
-													if (val === "" || /^\d*\.?\d*$/.test(val)) {
-														setBidInputValue(val);
-														// Update bidAmount in cents for validation
-														const numVal = parseFloat(val) || 0;
-														setBidAmount(Math.round(numVal * 100));
-													}
-												}}
-												onBlur={() => {
-													// Format the value on blur
-													if (bidInputValue) {
-														const numVal = parseFloat(bidInputValue);
-														if (!isNaN(numVal) && numVal > 0) {
-															setBidInputValue(numVal.toFixed(2));
-														} else {
-															setBidInputValue("");
-														}
-													}
-												}}
-												placeholder={`Opening bid (min: $${((state.ruleSet?.minIncrementCents ?? 100) / 100).toFixed(2)})`}
-												style={{
-													width: "100%",
-													padding: "10px",
-													backgroundColor: "#0a0a0a",
-													color: "#e5e5e5",
-													border: "1px solid #333",
-													borderRadius: "6px",
-													fontSize: "14px",
-													fontFamily: "inherit",
-												}}
-											/>
-											<div style={{ display: "flex", gap: "6px" }}>
-												<button
-													onClick={() => {
-														const minBid = state.ruleSet?.minIncrementCents ?? 100;
-														setBidAmount(minBid);
-														setBidInputValue((minBid / 100).toFixed(2));
-													}}
-													style={{
-														flex: 1,
-														padding: "6px",
-														backgroundColor: "#2a2a2a",
-														color: "#e5e5e5",
-														border: "1px solid #444",
-														borderRadius: "4px",
-														fontSize: "11px",
-														cursor: "pointer",
-													}}
-												>
-													Min
-												</button>
-												<button
-													onClick={() => {
-														setBidAmount((b) => {
-															const newAmount = b + 100;
-															setBidInputValue((newAmount / 100).toFixed(2));
-															return newAmount;
-														});
-													}}
-													style={{
-														flex: 1,
-														padding: "6px",
-														backgroundColor: "#2a2a2a",
-														color: "#e5e5e5",
-														border: "1px solid #444",
-														borderRadius: "4px",
-														fontSize: "11px",
-														cursor: "pointer",
-													}}
-												>
-													+$1
-												</button>
-												<button
-													onClick={() => {
-														setBidAmount((b) => {
-															const newAmount = b + 500;
-															setBidInputValue((newAmount / 100).toFixed(2));
-															return newAmount;
-														});
-													}}
-													style={{
-														flex: 1,
-														padding: "6px",
-														backgroundColor: "#2a2a2a",
-														color: "#e5e5e5",
-														border: "1px solid #444",
-														borderRadius: "4px",
-														fontSize: "11px",
-														cursor: "pointer",
-													}}
-												>
-													+$5
-												</button>
-												<button
-													onClick={() => {
-														setBidAmount((b) => {
-															const newAmount = b + 1000;
-															setBidInputValue((newAmount / 100).toFixed(2));
-															return newAmount;
-														});
-													}}
-													style={{
-														flex: 1,
-														padding: "6px",
-														backgroundColor: "#2a2a2a",
-														color: "#e5e5e5",
-														border: "1px solid #444",
-														borderRadius: "4px",
-														fontSize: "11px",
-														cursor: "pointer",
-													}}
-												>
-													+$10
-												</button>
-											</div>
-										</div>
-										<button
-											onClick={async () => {
-												if (isIntermission) {
-													alert("Intermission in progress. Please wait for the next team, or click 'Skip Break'.");
-													return;
-												}
-												if (!selectedPlayerId) {
-													alert("Please select a player for the opening bid");
-													return;
-												}
-												const minBid = state.ruleSet?.minIncrementCents ?? 100;
-												if (bidAmount < minBid) {
-													alert(`Opening bid must be at least $${(minBid / 100).toFixed(2)}`);
-													return;
-												}
-												const res = await hostFetch(`/api/lots/${currentLot.id}/open`, {
-													method: "POST",
-													headers: { "content-type": "application/json" },
-													body: JSON.stringify({
-														playerId: selectedPlayerId,
-														openingBidCents: bidAmount,
-													}),
-												});
-												
-												if (!res.ok) {
-													const e = await res.json().catch(() => ({}));
-													// If team is already open, refresh the page to sync state
-													if (e.error?.includes("already open") || e.error?.includes("current status: open")) {
-														alert("Team is already open. Refreshing page...");
-														window.location.reload();
-														return;
-													}
-													alert(e.error || "Request failed");
-													return;
-												}
-												
-												setShowTeamImport(false);
-												setBidAmount(0);
-												setBidInputValue("");
-												setSelectedPlayerId(null);
-											}}
-											disabled={!selectedPlayerId || bidAmount < (state.ruleSet?.minIncrementCents ?? 100)}
-											style={{
-												padding: "14px 24px",
-												backgroundColor: (selectedPlayerId && bidAmount >= (state.ruleSet?.minIncrementCents ?? 100)) ? "#4ade80" : "#666",
-												color: "#000",
-												border: "none",
-												borderRadius: "8px",
-												fontSize: "16px",
-												fontWeight: 600,
-												cursor: (selectedPlayerId && bidAmount >= (state.ruleSet?.minIncrementCents ?? 100)) ? "pointer" : "not-allowed",
-												transition: "background-color 0.2s",
-												opacity: (selectedPlayerId && bidAmount >= (state.ruleSet?.minIncrementCents ?? 100)) ? 1 : 0.6,
-											}}
-											onMouseOver={(e) => {
-												if (selectedPlayerId && bidAmount >= (state.ruleSet?.minIncrementCents ?? 100)) {
-													e.currentTarget.style.backgroundColor = "#22c55e";
-												}
-											}}
-											onMouseOut={(e) => {
-												if (selectedPlayerId && bidAmount >= (state.ruleSet?.minIncrementCents ?? 100)) {
-													e.currentTarget.style.backgroundColor = "#4ade80";
-												}
-											}}
-										>
-											Start Bidding
-										</button>
-									</>
-								) : (
-									<>
-										<button
-											onClick={handlePauseToggle}
-											style={{
-												padding: "14px 24px",
-												backgroundColor: isPaused ? "#4ade80" : "#f59e0b",
-												color: "#000",
-												border: "none",
-												borderRadius: "8px",
-												fontSize: "16px",
-												fontWeight: 600,
-												cursor: "pointer",
-												transition: "background-color 0.2s",
-											}}
-										>
-											{isPaused ? "Resume Timer" : "Pause Timer"}
-										</button>
-										<button
-											onClick={async () => {
-												if (!currentLot.highBidderId) {
-													alert("No bid to accept");
-													return;
-												}
-												const success = await post(`/api/lots/${currentLot.id}/accept`, undefined, {
-													label: "Sell team",
-													retry: 1,
-												});
-												if (!success) {
-													alert("Failed to sell team. Please try again or refresh the page.");
-												}
-											}}
-											disabled={!currentLot.highBidderId}
-											style={{
-												padding: "14px 24px",
-												backgroundColor: currentLot.highBidderId ? "#4ade80" : "#666",
-												color: "#000",
-												border: "none",
-												borderRadius: "8px",
-												fontSize: "16px",
-												fontWeight: 600,
-												cursor: currentLot.highBidderId ? "pointer" : "not-allowed",
-												transition: "background-color 0.2s",
-												opacity: currentLot.highBidderId ? 1 : 0.6,
-											}}
-											onMouseOver={(e) => {
-												if (currentLot.highBidderId) {
-													e.currentTarget.style.backgroundColor = "#22c55e";
-												}
-											}}
-											onMouseOut={(e) => {
-												if (currentLot.highBidderId) {
-													e.currentTarget.style.backgroundColor = "#4ade80";
-												}
-											}}
-										>
-											Sell Team & Advance
-										</button>
-									</>
-								)}
-								<button
-								onClick={() => post(`/api/events/${eventId}/undo`, undefined, { label: "Undo" })}
-									style={{
-										padding: "12px 24px",
-										backgroundColor: "#1f1f1f",
-										color: "#e5e5e5",
-										border: "1px solid #333",
-										borderRadius: "8px",
-										fontSize: "14px",
-										fontWeight: 500,
-										cursor: "pointer",
-										transition: "background-color 0.2s",
-									}}
-									onMouseOver={(e) => (e.currentTarget.style.backgroundColor = "#2a2a2a")}
-									onMouseOut={(e) => (e.currentTarget.style.backgroundColor = "#1f1f1f")}
-								>
-									Undo Last
+							<div className={styles.pair}>
+								<button type="button" className="btn" disabled={busy} onClick={() => void call(`/api/lots/${lot.id}/pause`, {}, "The clock didn’t change.")}>
+									{paused ? "Restart clock" : "Pause clock"}
 								</button>
-							</>
-						)}
-					</div>
-				</div>
-			</div>
-
-			{/* Resizer (desktop only) */}
-			{!isMobile && (
-				<div
-					onMouseDown={handleResizeStart}
-					style={{
-						width: "4px",
-						cursor: "col-resize",
-						backgroundColor: isResizing ? "#4ade80" : "#1f1f1f",
-						flexShrink: 0,
-						transition: "background-color 0.2s",
-					}}
-					onMouseEnter={(e) => {
-						if (!isResizing) {
-							e.currentTarget.style.backgroundColor = "#333";
-						}
-					}}
-					onMouseLeave={(e) => {
-						if (!isResizing) {
-							e.currentTarget.style.backgroundColor = "#1f1f1f";
-						}
-					}}
-				/>
-			)}
-
-			{/* Right Side - Activity Feed and Sold Teams */}
-			<div style={{ flex: "1 1 0%", minWidth: isMobile ? "unset" : "300px", width: isMobile ? "100%" : undefined, display: "flex", flexDirection: "column", overflow: "hidden", backgroundColor: "#0f0f0f", borderTop: isMobile ? "1px solid #1f1f1f" : "none" }}>
-				{/* Activity Feed Section */}
-				<div style={{ flex: "1 1 0%", display: "flex", flexDirection: "column", overflow: "hidden", borderBottom: "1px solid #1f1f1f" }}>
-					<div style={{ padding: isMobile ? "16px" : "24px", borderBottom: "1px solid #1f1f1f", backgroundColor: "#111111" }}>
-						<h2 style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: "#f5f5f5" }}>Activity Feed</h2>
-						<div style={{ marginTop: "4px", fontSize: "12px", color: "#888", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							{state.recentBids.length} {state.recentBids.length === 1 ? "bid" : "bids"}
-						</div>
-					</div>
-					<div
-						style={{
-							flex: 1,
-							overflowY: "auto",
-							padding: isMobile ? "16px" : "24px",
-							display: "flex",
-							flexDirection: "column",
-							gap: "16px",
-						}}
-					>
-						{state.recentBids.length === 0 ? (
-							<div style={{ 
-								color: "#666", 
-								fontSize: "16px", 
-								textAlign: "center", 
-								marginTop: "32px",
-								padding: isMobile ? "16px" : "24px",
-								backgroundColor: "#1a1a1a",
-								borderRadius: "12px",
-								border: "1px dashed #2a2a2a"
-							}}>
-								<div style={{ fontSize: "48px", marginBottom: "16px", opacity: 0.3 }}>📊</div>
-								<div>No bids yet</div>
-								<div style={{ fontSize: "14px", color: "#555", marginTop: "8px" }}>
-									Bids will appear here as they come in
-								</div>
+								<button type="button" className="btn" disabled={busy} onClick={() => void call(`/api/events/${eventId}/undo`, {}, "Nothing was undone.")}>
+									Undo last bid
+								</button>
 							</div>
-						) : (
-							state.recentBids.map((bid, index) => {
-								const isCurrentLot = bid.lotId === currentLot?.id;
-								// Most recent bid (index 0) - green
-								// Second most recent (index 1) - red
-								// All others (index 2+) - grey
-								const isMostRecent = index === 0;
-								const isSecondMostRecent = index === 1;
-								const isHistorical = index >= 2;
-								
-								let backgroundColor = "#1a1a1a";
-								let borderColor = "#2a2a2a";
-								let borderWidth = "1px";
-								let boxShadow = "none";
-								let amountColor = "#4ade80";
-								let playerNameColor = "#fff";
-								let teamNameColor = "#888";
-								let opacity = 1;
-								
-								if (isMostRecent) {
-									backgroundColor = "#1a2e1a";
-									borderColor = "#4ade80";
-									borderWidth = "2px";
-									boxShadow = "0 4px 12px rgba(74, 222, 128, 0.15)";
-									amountColor = "#4ade80";
-								} else if (isSecondMostRecent) {
-									backgroundColor = "#2e1a1a";
-									borderColor = "#ef4444";
-									borderWidth = "2px";
-									boxShadow = "0 4px 12px rgba(239, 68, 68, 0.15)";
-									amountColor = "#ef4444";
-								} else if (isHistorical) {
-									backgroundColor = "#1a1a1a";
-									borderColor = "#2a2a2a";
-									borderWidth = "1px";
-									opacity = 0.5;
-									amountColor = "#666";
-									playerNameColor = "#666";
-									teamNameColor = "#555";
-								}
-								
-								return (
-									<div
-										key={`${bid.id ?? `temp-${bid.lotId}-${bid.createdAt ?? ""}`}-${index}`}
-										style={{
-											padding: "16px",
-											backgroundColor,
-											borderRadius: "12px",
-											border: `${borderWidth} solid ${borderColor}`,
-											transition: "all 0.2s",
-											boxShadow,
-											opacity,
-										}}
-									>
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
-											<div style={{ flex: 1 }}>
-												<div style={{ fontSize: "16px", fontWeight: 600, color: playerNameColor, marginBottom: "4px" }}>
-													{bid.playerName}
-												</div>
-												<div style={{ fontSize: "12px", color: teamNameColor }}>
-													{bid.teamName}
-												</div>
-											</div>
-											<div style={{ textAlign: "right", marginLeft: "12px" }}>
-												<div style={{ fontSize: "20px", fontWeight: 700, color: amountColor, lineHeight: 1.2 }}>
-													${(bid.amountCents / 100).toFixed(2)}
-												</div>
-												<div style={{ fontSize: "11px", color: "#666", marginTop: "2px" }}>
-													{new Date(bid.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-												</div>
-											</div>
+							<div className={styles.group}>
+								<h2>Bid for someone</h2>
+								{paused ? <p className="hint">Restart the clock to take bids.</p> : (
+									<>
+										{amountField}
+										<div role="group" aria-label="Place this bid for" className={styles.players}>
+											{state.players.map((p) => (
+												<button key={p.id} type="button" className="chip" disabled={busy || !amountOk} onClick={(e) => void placeBid(p.id, e.timeStamp)}>
+													{p.name}
+												</button>
+											))}
 										</div>
-									</div>
-								);
-							})
-						)}
-					</div>
-				</div>
-
-				{/* Sold Teams / Owners Section */}
-				<div style={{ flex: "0 0 auto", display: "flex", flexDirection: "column", overflow: "hidden", maxHeight: isMobile ? "none" : "40%", borderTop: "2px solid #1f1f1f" }}>
-					<div style={{ padding: isMobile ? "16px" : "24px", borderBottom: "1px solid #1f1f1f", backgroundColor: "#111111" }}>
-						<h2 style={{ margin: 0, fontSize: "18px", fontWeight: 600, color: "#f5f5f5" }}>Owned Teams</h2>
-						<div style={{ marginTop: "4px", fontSize: "12px", color: "#888", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							{(state.soldLots ?? []).length} {(state.soldLots ?? []).length === 1 ? "team" : "teams"}
-						</div>
-					</div>
-					<div
-						style={{
-							flex: 1,
-							overflowY: "auto",
-							padding: isMobile ? "16px" : "24px",
-							display: "flex",
-							flexDirection: "column",
-							gap: "12px",
-						}}
-					>
-						{(state.soldLots ?? []).length === 0 ? (
-							<div style={{ 
-								color: "#666", 
-								fontSize: "14px", 
-								textAlign: "center", 
-								padding: isMobile ? "16px" : "24px",
-								backgroundColor: "#1a1a1a",
-								borderRadius: "12px",
-								border: "1px dashed #2a2a2a"
-							}}>
-								<div style={{ fontSize: "32px", marginBottom: "8px", opacity: 0.3 }}>🏆</div>
-								<div>No teams sold yet</div>
+										<p className="hint">Tap a name to bid {amountOk ? money(amountCents) : "once the amount is high enough"}.</p>
+									</>
+								)}
 							</div>
-						) : (
-							(state.soldLots ?? []).map((soldLot) => (
-								<div
-									key={soldLot.lotId}
-									style={{
-										padding: "14px",
-										backgroundColor: "#1a1a1a",
-										borderRadius: "10px",
-										border: "1px solid #2a2a2a",
-										transition: "all 0.2s",
-									}}
-								>
-									<div style={{ display: "flex", justifyContent: "space-between", alignItems: "start" }}>
-										<div style={{ flex: 1 }}>
-											<div style={{ fontSize: "14px", fontWeight: 600, color: "#4ade80", marginBottom: "4px" }}>
-												{soldLot.teamName}
-											</div>
-											<div style={{ fontSize: "12px", color: "#aaa" }}>
-												{soldLot.playerName}
-											</div>
-										</div>
-										<div style={{ textAlign: "right", marginLeft: "12px" }}>
-											<div style={{ fontSize: "16px", fontWeight: 700, color: "#fff", lineHeight: 1.2 }}>
-												${(soldLot.amountCents / 100).toFixed(2)}
-											</div>
-										</div>
-									</div>
-								</div>
-							))
-						)}
-					</div>
+						</section>
+					) : onBreak ? (
+						<section>
+							<button type="button" className="btn btn-hot" onClick={skipBreak}>Skip the break</button>
+							<button type="button" className="btn" disabled={busy} onClick={() => void call(`/api/events/${eventId}/undo`, {}, "Nothing was undone.")}>Undo last sale</button>
+						</section>
+					) : lot ? (
+						<section>
+							<h2 className="display">Who makes the first bid?</h2>
+							<div role="group" aria-label="First bidder" className={styles.players}>
+								{state.players.map((p) => (
+									<button key={p.id} type="button" className="chip" aria-pressed={openerId === p.id} onClick={() => setOpenerId(openerId === p.id ? null : p.id)}>
+										{p.name}
+									</button>
+								))}
+							</div>
+							{amountField}
+							<button type="button" className="btn btn-hot" disabled={busy || !openerId || !amountOk} onClick={() => void openTeam()}>
+								{!openerId ? "Choose the first bidder" : amountOk ? `Open with ${nameOf(openerId)} at ${money(amountCents)}` : `${money(lowest)} or more`}
+							</button>
+							{sold.length > 0 && (
+								<button type="button" className="btn" disabled={busy} onClick={() => void call(`/api/events/${eventId}/undo`, {}, "Nothing was undone.")}>Undo last sale</button>
+							)}
+						</section>
+					) : (
+						<section>
+							<h2 className="display">Every team is sold</h2>
+							<p>Check the payouts now. As games finish, enter the winners on the results page and the balances update.</p>
+							<a href={resultsHref(eventId, { hostToken })} className="btn btn-hot">Go to results</a>
+							<button type="button" className="btn" disabled={busy} onClick={() => void call(`/api/events/${eventId}/undo`, {}, "Nothing was undone.")}>Undo last sale</button>
+						</section>
+					)}
 				</div>
-			</div>
-			</div>
 
-			{/* Performance Monitoring Dashboard */}
-			<MonitoringDashboard />
-		</div>
+				<div className={styles.boards}>
+					<PlayerLinks
+						hostToken={hostToken}
+						eventId={eventId}
+						startOpen={sold.length === 0 && !isOpen}
+						hostHref={presenterHref(eventId, hostToken)}
+						watchHref={audienceHref(eventId)}
+					/>
+					{isOpen && (
+						<section>
+							<h2>Bids on this team</h2>
+							{state.recentBids.length ? (
+								<ol className={styles.bids}>
+									{state.recentBids.slice(0, 8).map((b) => <li key={b.id}><span>{b.playerName}</span><span className="num">{money(b.amountCents)}</span></li>)}
+								</ol>
+							) : <p className="hint">None yet.</p>}
+						</section>
+					)}
+					<section>
+						<h2><span>Sold</span> <span className="num">{plural(unsold, "team")} left</span></h2>
+						{sold.length ? (
+							<ul>{sold.map((s) => <TeamRow key={s.lotId} name={s.teamName} detail={s.playerName} value={money(s.amountCents)} />)}</ul>
+						) : <p className="hint">Teams land here as they sell.</p>}
+					</section>
+				</div>
+			</main>
+			{debug && <MonitoringDashboard />}
+		</>
 	);
 }

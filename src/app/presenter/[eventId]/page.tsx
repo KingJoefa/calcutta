@@ -1,3 +1,4 @@
+import { EventNotFound } from "@/components/MessagePage";
 import { PresenterDashboard } from "@/components/PresenterDashboard";
 import { HostAccessRequired } from "@/components/HostAccessRequired";
 import { HostKeyKeeper } from "@/components/HostKeyKeeper";
@@ -24,7 +25,7 @@ export default async function PresenterPage({
 		);
 	}
 	const state = await loadAuctionState(eventId);
-	if (!state || state === "unchanged") return <div>Event not found</div>;
+	if (!state || state === "unchanged") return <EventNotFound />;
 
 	return (
 		<>
