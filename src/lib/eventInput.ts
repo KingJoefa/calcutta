@@ -35,7 +35,7 @@ export function parseEventInput(input: unknown) {
 	const { ruleSet: rules } = input;
 
 	const name = text(input.name);
-	if (!name || name.length > 200) throw new AuctionError("Event name is required (up to 200 characters)");
+	if (!name || name.length > 200) throw new AuctionError("Auction name is required (up to 200 characters)");
 
 	if (!Array.isArray(input.players) || !input.players.length || input.players.length > 200) {
 		throw new AuctionError("Add between 1 and 200 players");
@@ -62,9 +62,9 @@ export function parseEventInput(input: unknown) {
 		teams,
 		ruleSet: {
 			anteCents: wholeNumber(rules.anteCents, "Buy-in (in cents)", 0, MAX_CENTS),
-			minIncrementCents: wholeNumber(rules.minIncrementCents, "Minimum increment (in cents)", 1, MAX_CENTS),
-			auctionTimerSeconds: wholeNumber(rules.auctionTimerSeconds, "Auction timer (seconds)", 1, 3600),
-			antiSnipeExtensionSeconds: wholeNumber(rules.antiSnipeExtensionSeconds, "Anti-snipe extension (seconds)", 0, 600),
+			minIncrementCents: wholeNumber(rules.minIncrementCents, "Smallest raise (in cents)", 1, MAX_CENTS),
+			auctionTimerSeconds: wholeNumber(rules.auctionTimerSeconds, "Clock per team (seconds)", 1, 3600),
+			antiSnipeExtensionSeconds: wholeNumber(rules.antiSnipeExtensionSeconds, "Late-bid extension (seconds)", 0, 600),
 			intermissionSeconds: Number.isFinite(breakSeconds) ? Math.min(180, Math.max(3, Math.trunc(breakSeconds))) : 30,
 			roundAllocations: parseRounds(rules.roundAllocations, teams.length),
 			additiveCombos: rules.additiveCombos !== false,
