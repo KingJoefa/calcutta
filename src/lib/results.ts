@@ -7,10 +7,6 @@ export type ResultsSummary = {
 	totalSalesCents: number;
 	anteCents: number;
 	potCents: number; // sum of winning sale prices (NOT all bids)
-	allBidsCents: number; // sum of every bid placed (informational)
-	avgSaleCents: number | null;
-	maxSaleCents: number | null;
-	minSaleCents: number | null;
 };
 
 export type OwnerBreakdown = {
@@ -34,7 +30,6 @@ export function buildResultsSummary(args: {
 	sales: Array<Pick<Sale, "amountCents">>;
 	ledger: Array<Pick<LedgerEntry, "type" | "amountCents">>;
 	ruleSet: Pick<RuleSet, "includeAnteInPot"> | null;
-	allBidsCents?: number;
 }): ResultsSummary {
 	const { lots, sales, ledger, ruleSet } = args;
 	const soldCount = sales.length;
@@ -46,11 +41,6 @@ export function buildResultsSummary(args: {
 		.reduce((sum, l) => sum + (l.amountCents ?? 0), 0);
 	// Total Pot = sum of winning sale prices, plus ante if configured to include ante.
 	const potCents = totalSalesCents + (ruleSet?.includeAnteInPot ? anteCents : 0);
-	const maxSaleCents = sales.length ? Math.max(...sales.map((s) => s.amountCents ?? 0)) : null;
-	const minSaleCents = sales.length ? Math.min(...sales.map((s) => s.amountCents ?? 0)) : null;
-	const avgSaleCents = sales.length ? Math.round(totalSalesCents / sales.length) : null;
-	// allBidsCents is informational; default to totalSales if not provided.
-	const allBidsCents = args.allBidsCents ?? totalSalesCents;
 
 	return {
 		allSold,
@@ -59,10 +49,6 @@ export function buildResultsSummary(args: {
 		totalSalesCents,
 		anteCents,
 		potCents,
-		allBidsCents,
-		avgSaleCents,
-		maxSaleCents,
-		minSaleCents,
 	};
 }
 

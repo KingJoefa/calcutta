@@ -25,7 +25,7 @@ it("the recap shows winnings and the final balance for each player", async () =>
 
 	const res = await GET(new NextRequest("http://localhost/api"), { params: Promise.resolve({ eventId: "e" }) });
 	const [header, ann, ben] = (await res.text()).split("\n");
-	expect(header).toBe("Player,Handle,Teams Won,Total Spent,Ante Paid,Net Amount Owed,Winnings,Final Balance");
+	expect(header).toBe("Player,Handle,Teams bought,Spent on teams,Buy-in,Total spent,Won,Balance");
 	expect(ann).toBe("Ann,,Team 1,60.00,10.00,70.00,0.00,-70.00");
 	expect(ben).toBe("Ben,@ben,Team 2,20.00,10.00,30.00,100.00,70.00");
 });

@@ -28,9 +28,6 @@ describe("results summary helpers", () => {
 		expect(summary.totalSalesCents).toBe(15000);
 		expect(summary.anteCents).toBe(4000);
 		expect(summary.potCents).toBe(19000);
-		expect(summary.maxSaleCents).toBe(10000);
-		expect(summary.minSaleCents).toBe(5000);
-		expect(summary.avgSaleCents).toBe(Math.round(15000 / 2));
 	});
 
 	it("builds owner breakdown sorted by spend", () => {
