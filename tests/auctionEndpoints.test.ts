@@ -113,7 +113,7 @@ describe("bid", () => {
 	it("rejects a bid below the minimum increment", async () => {
 		const res = await bid("l1", "ben", 1499);
 		expect(res.status).toBe(400);
-		expect(res.body.error).toContain("Bid must be at least $15.00");
+		expect(res.body.error).toContain("Bid $15.00 or more");
 	});
 
 	it("rejects a player's bid after the clock runs out", async () => {

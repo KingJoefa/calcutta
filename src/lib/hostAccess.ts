@@ -1,7 +1,7 @@
 import { HOST_TOKEN_HEADER } from "@/lib/hostHeader";
 import { validateHostToken } from "@/lib/playerToken";
 
-export const HOST_REQUIRED = "Host access required";
+export const HOST_REQUIRED = "Only the host can do that. Open your host link and try again.";
 
 export const readHostToken = (req: Request) => req.headers.get(HOST_TOKEN_HEADER)?.trim() || null;
 

@@ -1,3 +1,4 @@
+import { EventNotFound } from "@/components/MessagePage";
 import { AudienceView } from "@/components/AudienceView";
 import { HostKeyKeeper } from "@/components/HostKeyKeeper";
 import { readHostKey } from "@/lib/hostAccess";
@@ -14,7 +15,7 @@ export default async function AudiencePage({
 }) {
 	const { eventId } = await params;
 	const state = await loadAuctionState(eventId);
-	if (!state || state === "unchanged") return <div>Event not found</div>;
+	if (!state || state === "unchanged") return <EventNotFound />;
 
 	const hostToken = readHostKey(eventId, (await searchParams).hostKey);
 	return (

@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuction } from "../client/useAuction";
+import { useLotClock } from "../client/useLotClock";
 import type { AuctionState } from "../server/auctionState";
-import { AuctionTimeline } from "./AuctionTimeline";
-import { audienceHref, hostAudienceHref, resolveBidderId, resultsHref } from "../lib/auctionLinks";
-import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
+import { audienceHref, hostAudienceHref, presenterHref, resolveBidderId, resultsHref } from "../lib/auctionLinks";
+import { money, parseDollars, plural } from "../lib/format";
+import { HOST_TOKEN_HEADER } from "../lib/hostHeader";
+import { PRICE_MOVED, priceJustMoved, quickBids } from "../lib/quickBids";
+import { SiteHeader } from "./SiteHeader";
+import { Clock, PriceSlab, TeamPanel, teamStyle } from "./Stage";
+import { TeamRow } from "./TeamRow";
+import styles from "./AudienceView.module.css";
 
 export function AudienceView({
 	eventId,
@@ -17,860 +23,264 @@ export function AudienceView({
 	hostToken: string | null;
 	initialState: AuctionState;
 }) {
-	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
-	const [isMobile, setIsMobile] = useState(false);
-	const [selectedPlayerId, setSelectedPlayerId] = useState<string>("");
-	const [lockedPlayerId, setLockedPlayerId] = useState<string | null>(null);
-	const [playerToken, setPlayerToken] = useState<string | null>(null);
-	const [tokenStatus, setTokenStatus] = useState<"pending" | "valid" | "invalid" | null>(null);
-	const [bidAmount, setBidAmount] = useState<string>("");
-	const [isSubmitting, setIsSubmitting] = useState(false);
-	const [bidAnimation, setBidAnimation] = useState<{ playerName: string; amountCents: number } | null>(null);
-	const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-	const buzzerPlayedRef = useRef<boolean>(false);
-	const warningPlayedRef = useRef<boolean>(false);
-	const currentLotIdRef = useRef<string | null>(null);
+	const searchParams = useSearchParams();
+	const player = searchParams.get("player");
+	const token = searchParams.get("token");
+	const inviteKey = player && token ? `${player}/${token}` : null;
+	const [checked, setChecked] = useState<{ key: string; valid: boolean } | null>(null);
+	const inviteStatus = !inviteKey ? null : checked?.key !== inviteKey ? "checking" : checked.valid ? "valid" : "invalid";
+	const invite = inviteStatus === "valid" ? { playerId: player!, token: token! } : null;
+
+	const [selectedPlayerId, setSelectedPlayerId] = useState("");
+	const [chosenCents, setChosenCents] = useState<number | null>(null);
+	const [otherAmount, setOtherAmount] = useState<string | null>(null);
+	/** Our last accepted bid, so it cannot be sent twice before the new price arrives. */
+	const [acceptedCents, setAcceptedCents] = useState(0);
+	const [submitting, setSubmitting] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const priceMovedAt = useRef(-Infinity);
+
+	const clearBid = () => {
+		setChosenCents(null);
+		setOtherAmount(null);
+	};
 	const { state, status, secondsUntilNext } = useAuction(eventId, initialState, (message) => {
-		if (message.type === "bid_placed") {
-			setBidAnimation({ playerName: message.playerName, amountCents: message.amountCents });
-			setTimeout(() => setBidAnimation(null), 2000);
-		}
-		if (message.type === "lot_sold") {
-			setBidAmount("");
+		if (message.type === "bid_placed" || message.type === "undo_last") priceMovedAt.current = performance.now();
+		if (message.type !== "bid_placed") setAcceptedCents(0);
+		if (message.type === "lot_opened" || message.type === "lot_sold") {
+			clearBid();
+			setError(null);
 			setSelectedPlayerId("");
 		}
 	});
-	const currentLot = state.currentLot;
-	const searchParams = useSearchParams();
-	const isHostMode = hostToken !== null;
-	const bidderId = resolveBidderId(lockedPlayerId, selectedPlayerId);
-	const canBid = isHostMode || lockedPlayerId !== null;
-	const invite = lockedPlayerId && playerToken ? { playerId: lockedPlayerId, token: playerToken } : null;
-	const lockedPlayerName = lockedPlayerId
-		? state.players.find((p) => p.id === lockedPlayerId)?.name ?? "Player"
-		: null;
-	
-	// Initialize audio on first user interaction
+
 	useEffect(() => {
-		if (typeof window === "undefined") return;
-
-		const initOnClick = () => {
-			initAudio();
-			document.removeEventListener('click', initOnClick);
-		};
-
-		document.addEventListener('click', initOnClick);
-
-		return () => {
-			document.removeEventListener('click', initOnClick);
-		};
-	}, []);
-
-	// Reset buzzer flags when lot changes
-	useEffect(() => {
-		if (currentLot?.id !== currentLotIdRef.current) {
-			currentLotIdRef.current = currentLot?.id ?? null;
-			buzzerPlayedRef.current = false;
-			warningPlayedRef.current = false;
-		}
-	}, [currentLot?.id]);
-
-	// Mobile-only UI helpers (do not change desktop behavior)
-	useEffect(() => {
-		if (typeof window === "undefined") return;
-		const mq = window.matchMedia("(max-width: 900px)");
-		const update = () => setIsMobile(mq.matches);
-		update();
-		if (mq.addEventListener) mq.addEventListener("change", update);
-		else mq.addListener(update);
-		return () => {
-			if (mq.removeEventListener) mq.removeEventListener("change", update);
-			else mq.removeListener(update);
-		};
-	}, []);
-
-	const minBid = currentLot
-		? (currentLot.currentBidCents + (state.ruleSet?.minIncrementCents ?? 100)) / 100
-		: 0;
-	const button = {
-		base: {
-			borderRadius: 10,
-			border: "2px solid transparent",
-			fontWeight: 700,
-			cursor: "pointer",
-			transition: "transform 120ms ease, box-shadow 120ms ease, background 120ms ease",
-		} as const,
-		primary: {
-			backgroundColor: "#2563eb",
-			color: "#fff",
-			boxShadow: "0 10px 24px rgba(37,99,235,0.25)",
-		},
-		disabled: {
-			backgroundColor: "#9ca3af",
-			color: "#f8fafc",
-			cursor: "not-allowed",
-			boxShadow: "none",
-		},
-	};
-
-	// Timer calculation with pause support
-	useEffect(() => {
-		// Clear any existing interval first to prevent overlapping
-		if (timerIntervalRef.current) {
-			clearInterval(timerIntervalRef.current);
-			timerIntervalRef.current = null;
-		}
-
-		if (!currentLot?.closesAt || currentLot.status !== "open") {
-			setTimeRemaining(null);
-			return;
-		}
-
-		const updateTimer = () => {
-			if (!currentLot.closesAt) {
-				setTimeRemaining(null);
-				return;
-			}
-
-			// If paused, calculate remaining time from when it was paused
-			if (currentLot.pausedAt) {
-				const pausedAt = new Date(currentLot.pausedAt).getTime();
-				const closesAt = new Date(currentLot.closesAt).getTime();
-				// Time remaining = closesAt - pausedAt (frozen at pause time)
-				const remaining = Math.max(0, Math.floor((closesAt - pausedAt) / 1000));
-				setTimeRemaining(remaining);
-				return;
-			}
-
-			// Not paused: calculate normally
-			const closesAt = new Date(currentLot.closesAt).getTime();
-			const now = Date.now();
-			const remaining = Math.max(0, Math.floor((closesAt - now) / 1000));
-			setTimeRemaining(remaining);
-
-			// Play warning beep at 10 seconds (once)
-			if (remaining === 10 && !warningPlayedRef.current && !currentLot.pausedAt) {
-				warningPlayedRef.current = true;
-				playWarningBeep();
-			}
-
-			// Play buzzer when timer expires (once)
-			if (remaining === 0 && !buzzerPlayedRef.current && !currentLot.pausedAt) {
-				buzzerPlayedRef.current = true;
-				playBuzzer();
-			}
-		};
-
-		updateTimer();
-		timerIntervalRef.current = setInterval(updateTimer, 100);
-
-		return () => {
-			if (timerIntervalRef.current) {
-				clearInterval(timerIntervalRef.current);
-				timerIntervalRef.current = null;
-			}
-		};
-	}, [currentLot?.closesAt, currentLot?.status, currentLot?.pausedAt]);
-
-	// Invite link token validation and locking
-	useEffect(() => {
-		const player = searchParams.get("player");
-		const token = searchParams.get("token");
-		if (!player || !token) {
-			setLockedPlayerId(null);
-			setPlayerToken(null);
-			setTokenStatus(null);
-			return;
-		}
-		setTokenStatus("pending");
-		fetch(`/api/events/${eventId}/player-validate?playerId=${player}&token=${token}`)
-			.then((res) => {
-				if (res.ok) return true;
-				return false;
-			})
-			.then((ok) => {
-				if (ok) {
-					setLockedPlayerId(player);
-					setSelectedPlayerId(player);
-					setPlayerToken(token);
-					setTokenStatus("valid");
-				} else {
-					setTokenStatus("invalid");
-				}
-			})
-			.catch(() => setTokenStatus("invalid"));
-	}, [eventId, searchParams]);
-
-	const handleBid = async () => {
-		if (!currentLot || !bidderId || !bidAmount) return;
-		
-		// Prevent participants from bidding when timer is at 0
-		if (timeRemaining === 0 && !isHostMode) {
-			alert("Bidding is closed. Only the host can place bids when the timer reaches 0.");
-			return;
-		}
-		
-		const amountCents = Math.round(parseFloat(bidAmount) * 100);
-		if (amountCents < minBid * 100) {
-			alert(`Bid must be at least $${minBid.toFixed(2)}`);
-			return;
-		}
-
-		setIsSubmitting(true);
-		try {
-			const res = await fetch(`/api/lots/${currentLot.id}/bid`, {
-				method: "POST",
-				headers: {
-					"content-type": "application/json",
-					...(hostToken ? { "x-host-token": hostToken } : {}),
-				},
-				body: JSON.stringify({
-					playerId: bidderId,
-					amountCents,
-					token: hostToken ? undefined : (playerToken ?? undefined),
-				}),
+		if (!inviteKey) return;
+		let stale = false;
+		const query = new URLSearchParams({ playerId: player!, token: token! });
+		fetch(`/api/events/${eventId}/player-validate?${query}`)
+			.then((res) => res.ok, () => false)
+			.then((valid) => {
+				if (!stale) setChecked({ key: inviteKey, valid });
 			});
+		return () => {
+			stale = true;
+		};
+	}, [eventId, inviteKey, player, token]);
 
-			if (!res.ok) {
-				const error = await res.json().catch(() => ({}));
-				alert(error.error || "Failed to place bid");
-			} else {
-				setBidAmount("");
-			}
+	const lot = state.currentLot;
+	const seconds = useLotClock(lot);
+	const isHost = hostToken !== null;
+	const canBid = isHost || invite !== null;
+	const bidderId = resolveBidderId(invite?.playerId ?? null, selectedPlayerId);
+	const nameOf = (id: string | null) => state.players.find((p) => p.id === id)?.name;
+
+	const incrementCents = state.ruleSet?.minIncrementCents ?? 100;
+	const options = quickBids(lot?.currentBidCents ?? 0, incrementCents);
+	const lowest = options[0];
+	const typedCents = otherAmount === null ? null : parseDollars(otherAmount);
+	// A choice that has been outbid falls back to the lowest allowed bid.
+	const pickedCents = chosenCents !== null && chosenCents >= lowest ? chosenCents : null;
+	const amountCents = otherAmount === null ? pickedCents ?? lowest : typedCents;
+	const amountOk = amountCents !== null && amountCents >= lowest;
+
+	const leading = invite !== null && lot?.status === "open" && lot.highBidderId === invite.playerId;
+	const outbid = invite !== null && !leading && lot?.status === "open" && state.recentBids.some((b) => b.playerId === invite.playerId);
+	const closed = lot?.status === "open" && seconds === 0;
+	const paused = lot?.status === "open" && lot.pausedAt !== null;
+	const sent = acceptedCents >= lowest;
+	const winning = leading && pickedCents === null && otherAmount === null;
+
+	const send = async (url: string, body: unknown, fallback: string) => {
+		setSubmitting(true);
+		setError(null);
+		try {
+			const res = await fetch(url, {
+				method: "POST",
+				headers: { "content-type": "application/json", ...(hostToken ? { [HOST_TOKEN_HEADER]: hostToken } : {}) },
+				body: JSON.stringify(body),
+			});
+			if (res.ok) return true;
+			setError((await res.json().catch(() => ({}))).error || fallback);
 		} catch {
-			alert("Failed to place bid");
+			setError("We lost the connection, so we can’t tell if that went through. Check the screen before you try again.");
 		} finally {
-			setIsSubmitting(false);
+			setSubmitting(false);
 		}
+		return false;
 	};
-	
-	const handleSellTeam = async () => {
-		if (!currentLot || currentLot.status !== "open") return;
-		if (!currentLot.highBidderId) {
-			alert("No bid to accept");
+
+	/** `tappedAt` is the event's own timestamp, on the same clock as `performance.now()`. */
+	const bid = async (tappedAt: number) => {
+		if (!lot || !bidderId || !amountOk || submitting) return;
+		if (otherAmount === null && priceJustMoved(priceMovedAt.current, tappedAt)) {
+			setError(PRICE_MOVED);
 			return;
 		}
-		if (isSubmitting) return;
-		setIsSubmitting(true);
-		try {
-			const res = await fetch(`/api/lots/${currentLot.id}/accept`, {
-				method: "POST",
-				headers: hostToken ? { "x-host-token": hostToken } : {},
-			});
-			const json = await res.json().catch(() => ({}));
-			if (!res.ok) {
-				alert(json.error || "Failed to sell team");
-				return;
-			}
-		} catch {
-			alert("Failed to sell team");
-		} finally {
-			setIsSubmitting(false);
+		const body = { playerId: bidderId, amountCents, token: invite?.token };
+		if (await send(`/api/lots/${lot.id}/bid`, body, "That bid didn’t go through. Try again.")) {
+			setAcceptedCents(amountCents);
+			clearBid();
 		}
 	};
 
-	const formatTime = (seconds: number | null) => {
-		if (seconds === null) return "--:--";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${secs.toString().padStart(2, "0")}`;
-	};
+	const sell = () => lot && send(`/api/lots/${lot.id}/accept`, {}, "The team wasn’t sold.");
 
-	const teamDisplay = currentLot?.team.seed
-		? `${currentLot.team.name} (${currentLot.team.region} #${currentLot.team.seed})`
-		: currentLot?.team.name ?? "Waiting for next team...";
-
-	const highBidder = currentLot?.highBidderId
-		? state.players.find((p) => p.id === currentLot.highBidderId)?.name ?? "—"
-		: "—";
-	
-	const soldLots = state.soldLots ?? [];
+	const sold = state.soldLots;
+	const mine = invite ? sold.filter((s) => s.playerId === invite.playerId) : [];
+	const mineCents = mine.reduce((sum, s) => sum + s.amountCents, 0);
+	const sale = lot?.status === "sold" ? sold.find((s) => s.lotId === lot.id) : undefined;
+	const wonIt = sale !== undefined && sale.playerId === invite?.playerId;
+	const finished = !lot && state.lots.length > 0;
+	// Alphabetical, so the order of sale stays a surprise.
+	const toCome = state.lots
+		.filter((l) => l.status === "pending" && (l.id !== lot?.id || sold.length === 0))
+		.map((l) => l.team)
+		.sort((a, b) => a.name.localeCompare(b.name));
+	const announcement =
+		lot?.status === "sold"
+			? `${lot.team.name} sold to ${sale?.playerName ?? "the high bidder"} for ${money(lot.currentBidCents)}`
+			: lot?.status === "open"
+				? `${lot.team.name}. ${leading ? "You lead" : lot.highBidderId ? `${nameOf(lot.highBidderId)} leads` : "No bids yet"} at ${money(lot.currentBidCents)}`
+				: "";
+	const results = resultsHref(eventId, hostToken ? { hostToken } : invite);
 
 	return (
-		<div
-			style={{
-				minHeight: "100vh",
-				backgroundColor: "#ffffff",
-				color: "#1a1a1a",
-				fontFamily: "system-ui, -apple-system, sans-serif",
-				position: "relative",
-			}}
-		>
-			<style dangerouslySetInnerHTML={{
-				__html: `
-					@keyframes bidPopup {
-						0% {
-							opacity: 0;
-							transform: translate(-50%, -50%) scale(0.8);
-						}
-						15% {
-							opacity: 1;
-							transform: translate(-50%, -50%) scale(1.1);
-						}
-						30% {
-							transform: translate(-50%, -50%) scale(1);
-						}
-						85% {
-							opacity: 1;
-							transform: translate(-50%, -50%) scale(1);
-						}
-						100% {
-							opacity: 0;
-							transform: translate(-50%, -50%) scale(0.9);
-						}
-					}
-					@keyframes bidIncrease {
-						from {
-							transform: scale(1);
-							color: #059669;
-						}
-						50% {
-							transform: scale(1.2);
-							color: #10b981;
-						}
-						to {
-							transform: scale(1);
-							color: #059669;
-						}
-					}
-					.bid-popup-animation {
-						animation: bidPopup 2s ease-out forwards;
-					}
-					.bid-increase-animation {
-						animation: bidIncrease 0.6s ease-out;
-					}
-				`
-			}} />
-			{status === "reconnecting" && (
-				<div role="status" style={{ padding: "10px 16px", backgroundColor: "#f59e0b", color: "#000", textAlign: "center", fontWeight: 600 }}>
-					Reconnecting...
-				</div>
+		<>
+			<SiteHeader
+				links={[
+					...(hostToken ? [{ label: "Host", href: presenterHref(eventId, hostToken) }] : []),
+					{ label: "Auction", href: hostToken ? hostAudienceHref(eventId, hostToken) : audienceHref(eventId, invite), current: true },
+					{ label: "Results", href: results },
+				]}
+			/>
+			{status === "reconnecting" && <p role="status" className="notice">Lost the connection. Reconnecting, so prices may be out of date.</p>}
+			{inviteStatus === "invalid" && (
+				<p role="alert" className="notice">We couldn’t check your link, so you can watch but not bid. Refresh the page. If that doesn’t fix it, ask the host to send your link again.</p>
 			)}
-			{/* Bid Animation Overlay */}
-				{bidAnimation && (
-					<div
-						className="bid-popup-animation"
-						style={{
-							position: "fixed",
-							top: "50%",
-							left: "50%",
-							transform: "translate(-50%, -50%)",
-							zIndex: 1000,
-							pointerEvents: "none",
-						}}
-					>
-						<div
-							style={{
-								backgroundColor: "#059669",
-								color: "#fff",
-								padding: "24px 48px",
-								borderRadius: "16px",
-								boxShadow: "0 20px 60px rgba(0, 0, 0, 0.3)",
-								textAlign: "center",
-							}}
-						>
-							<div style={{ fontSize: "32px", fontWeight: 700, marginBottom: "8px" }}>
-								{bidAnimation.playerName}
-							</div>
-							<div style={{ fontSize: "24px", opacity: 0.9 }}>
-								${(bidAnimation.amountCents / 100).toFixed(2)}
-							</div>
-						</div>
-					</div>
-				)}
-				<AuctionTimeline
-					currentStep="auction"
-					auctionHref={hostToken ? hostAudienceHref(eventId, hostToken) : audienceHref(eventId, invite)}
-					resultsHref={resultsHref(eventId, hostToken ? { hostToken } : invite)}
-				/>
-				<div style={{ padding: "24px" }}>
-			<div style={{ maxWidth: "800px", margin: "0 auto" }}>
-				{/* Header */}
-				<div style={{ marginBottom: "32px", textAlign: "center" }}>
-					<h1 style={{ margin: 0, fontSize: "clamp(24px, 5vw, 36px)", fontWeight: 700, color: "#1a1a1a" }}>
-						{state.event.name}
-					</h1>
-					{tokenStatus === "valid" && lockedPlayerName && (
-						<div
-							style={{
-								marginTop: "12px",
-								display: "inline-flex",
-								alignItems: "center",
-								gap: "10px",
-								padding: "10px 16px",
-								borderRadius: "999px",
-								background: "linear-gradient(135deg, rgba(34,197,94,0.15), rgba(16,185,129,0.25))",
-								color: "#065f46",
-								fontWeight: 800,
-								fontSize: "15px",
-								letterSpacing: "0.3px",
-								border: "2px solid #22c55e",
-								boxShadow: "0 10px 25px rgba(34,197,94,0.25)",
-								textTransform: "uppercase",
-							}}
-						>
-							<span style={{ width: "10px", height: "10px", borderRadius: "50%", backgroundColor: "#22c55e", boxShadow: "0 0 0 4px rgba(34,197,94,0.25)" }} />
-							<span>{lockedPlayerName}</span>
-						</div>
-					)}
-					{tokenStatus === "invalid" && (
-						<div
-							style={{
-								marginTop: "10px",
-								display: "inline-flex",
-								alignItems: "center",
-								gap: "6px",
-								padding: "8px 12px",
-								borderRadius: "999px",
-								backgroundColor: "#fef2f2",
-								color: "#b91c1c",
-								fontWeight: 600,
-								fontSize: "14px",
-								border: "1px solid #f87171",
-							}}
-						>
-							<span style={{ width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "#f87171" }} />
-							<span>Invite link invalid</span>
-						</div>
-					)}
-				</div>
-
-				{/* Main Auction Card */}
-				<div
-					style={{
-						backgroundColor: "#f9fafb",
-						borderRadius: "16px",
-						padding: "clamp(24px, 6vw, 48px)",
-						border: "2px solid #e5e7eb",
-						marginBottom: "24px",
-						boxShadow: "0 4px 6px -1px rgba(0, 0, 0, 0.1)",
-					}}
-				>
-					{/* Current Team */}
-					<div style={{ marginBottom: "32px", textAlign: "center" }}>
-						<div
-							style={{
-								fontSize: "clamp(12px, 2vw, 14px)",
-								color: "#6b7280",
-								marginBottom: "12px",
-								textTransform: "uppercase",
-								letterSpacing: "1px",
-								fontWeight: 600,
-							}}
-						>
-							Current Team
-						</div>
-						<div
-							style={{
-								fontSize: "clamp(32px, 8vw, 56px)",
-								fontWeight: 700,
-								color: "#1a1a1a",
-								lineHeight: 1.2,
-							}}
-						>
-							{teamDisplay}
-						</div>
-						{currentLot?.team.bracket && (
-							<div
-								style={{
-									marginTop: "8px",
-									fontSize: "clamp(14px, 3vw, 18px)",
-									color: "#6b7280",
-								}}
-							>
-								{currentLot.team.bracket}
-							</div>
-						)}
-					</div>
-
-					{/* Current Bid */}
-					<div style={{ marginBottom: "32px", textAlign: "center" }}>
-						<div
-							style={{
-								fontSize: "clamp(12px, 2vw, 14px)",
-								color: "#6b7280",
-								marginBottom: "12px",
-								textTransform: "uppercase",
-								letterSpacing: "1px",
-								fontWeight: 600,
-							}}
-						>
-							Current High Bid
-						</div>
-						<div
-							key={currentLot?.currentBidCents}
-							className={bidAnimation ? "bid-increase-animation" : ""}
-							style={{
-								fontSize: "clamp(40px, 10vw, 72px)",
-								fontWeight: 700,
-								color: "#059669",
-								lineHeight: 1,
-							}}
-						>
-							${((currentLot?.currentBidCents ?? 0) / 100).toFixed(2)}
-						</div>
-						<div
-							style={{
-								marginTop: "12px",
-								fontSize: "clamp(16px, 4vw, 20px)",
-								color: "#4b5563",
-							}}
-						>
-							High Bidder: <span style={{ fontWeight: 600 }}>{highBidder}</span>
-						</div>
-					</div>
-
-					{/* Timer */}
-					{currentLot?.status === "open" && (
-						<div style={{ marginBottom: "32px", textAlign: "center" }}>
-							<div
-								style={{
-									fontSize: "clamp(12px, 2vw, 14px)",
-									color: "#6b7280",
-									marginBottom: "12px",
-									textTransform: "uppercase",
-									letterSpacing: "1px",
-									fontWeight: 600,
-								}}
-							>
-								Time Remaining
-							</div>
-							<div
-								style={{
-									fontSize: "clamp(48px, 12vw, 96px)",
-									fontWeight: 700,
-									color: timeRemaining !== null && timeRemaining < 10 ? "#dc2626" : "#2563eb",
-									lineHeight: 1,
-									fontVariantNumeric: "tabular-nums",
-								}}
-							>
-								{formatTime(timeRemaining)}
-							</div>
-						</div>
-					)}
-
-					{/* Bid Input */}
-					{currentLot?.status === "open" && (
-						<div
-							style={{
-								display: "flex",
-								flexDirection: "column",
-								gap: "16px",
-								maxWidth: "400px",
-								margin: "0 auto",
-							}}
-						>
-							{!canBid ? (
-								<div style={{ textAlign: "center", fontSize: "14px", color: tokenStatus === "invalid" ? "#b91c1c" : "#1d4ed8" }}>
-									{tokenStatus === "pending"
-										? "Verifying invite link..."
-										: tokenStatus === "invalid"
-											? "Invite link is invalid. Please ask the host for a new link."
-											: "You're watching this auction. To bid, open the personal invite link from your host."}
-								</div>
-							) : timeRemaining === 0 && !isHostMode ? (
-								<div
-									style={{
-										padding: "16px",
-										backgroundColor: "#fef2f2",
-										border: "2px solid #dc2626",
-										borderRadius: "8px",
-										textAlign: "center",
-									}}
-								>
-									<div
-										style={{
-											fontSize: "clamp(14px, 3vw, 18px)",
-											color: "#dc2626",
-											fontWeight: 600,
-										}}
-									>
-										Bidding Closed
-									</div>
-									<div
-										style={{
-											fontSize: "clamp(12px, 2.5vw, 14px)",
-											color: "#991b1b",
-											marginTop: "8px",
-										}}
-									>
-										Only the host can place bids when the timer reaches 0.
-									</div>
-								</div>
-							) : (
-								<>
-									{isHostMode && timeRemaining === 0 && (
-										<div
-											style={{
-												padding: "14px",
-												backgroundColor: "#fffbeb",
-												border: "2px solid #f59e0b",
-												borderRadius: "10px",
-											}}
-										>
-											<div style={{ fontSize: "14px", fontWeight: 700, color: "#92400e" }}>
-												Host Controls
+			<main className={styles.layout}>
+				<div className={styles.stage} data-you={wonIt ? "won" : leading ? "leading" : undefined} style={lot ? teamStyle(lot.team.name) : undefined}>
+					{lot?.status === "sold" ? (
+						<>
+							<TeamPanel team={lot.team} top={`Team ${lot.orderIndex + 1} of ${state.lots.length}`}>
+								<p className={`display ${styles.sold}`}>{wonIt ? "Yours" : "Sold"}</p>
+							</TeamPanel>
+							<PriceSlab name={wonIt ? "You got them" : `To ${sale?.playerName ?? nameOf(lot.highBidderId) ?? "the high bidder"}`} price={money(sale?.amountCents ?? lot.currentBidCents)} />
+							<div className={styles.next}><Clock calm label="Break ends in" seconds={secondsUntilNext} /></div>
+						</>
+					) : lot?.status === "open" ? (
+						<>
+							<TeamPanel team={lot.team} top={`Team ${lot.orderIndex + 1} of ${state.lots.length}`} />
+							<Clock seconds={seconds} calm={paused} label={paused ? "Paused by the host" : closed ? "Time’s up" : "Time left"} />
+							<PriceSlab name={leading ? "You lead" : outbid ? `${nameOf(lot.highBidderId)} outbid you` : lot.highBidderId ? `${nameOf(lot.highBidderId)} leads` : "No bids yet"} price={money(lot.currentBidCents)} />
+							<div className={styles.bidBox}>
+								{error && (
+									<p role="alert" className="notice">
+										{error} <button type="button" onClick={() => setError(null)}>Dismiss</button>
+									</p>
+								)}
+								{!canBid ? (
+									inviteStatus === "checking" ? <p>Checking your link…</p>
+									: inviteStatus === null && <p>You’re watching. To bid, open the link your host sent you.</p>
+								) : closed && !isHost ? (
+									<p>{leading ? "You have the high bid. Waiting for the host to call it." : "Bidding is closed. Waiting for the host to call it."}</p>
+								) : paused ? (
+									<p>Bidding picks up when the host restarts the clock.</p>
+								) : (
+									<>
+										{isHost && !invite && (
+											<div className="field">
+												<label htmlFor="bidder">Bid for</label>
+												<select id="bidder" className="input" value={selectedPlayerId} onChange={(e) => setSelectedPlayerId(e.target.value)}>
+													<option value="">Choose a player</option>
+													{state.players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+												</select>
 											</div>
-											<div style={{ fontSize: "12px", color: "#92400e", marginTop: "6px" }}>
-												Timer is at 0 — you can still finalize the current team here.
-											</div>
-											<button
-												onClick={handleSellTeam}
-												disabled={!currentLot.highBidderId || isSubmitting}
-												style={{
-													marginTop: "10px",
-													width: "100%",
-													padding: "14px 18px",
-													fontSize: "16px",
-													fontWeight: 700,
-													borderRadius: "10px",
-													border: "none",
-													backgroundColor: currentLot.highBidderId ? "#16a34a" : "#9ca3af",
-													color: "#fff",
-													cursor: currentLot.highBidderId && !isSubmitting ? "pointer" : "not-allowed",
-													opacity: isSubmitting ? 0.85 : 1,
-												}}
-											>
-												{isSubmitting ? "Selling..." : "Sell Team & Advance"}
+										)}
+										<div className={styles.amounts} role="group" aria-label="Bid amount">
+											{options.map((cents) => (
+												<button key={cents} type="button" className="chip num" aria-pressed={otherAmount === null && (pickedCents ?? (winning ? null : lowest)) === cents} onClick={() => { setOtherAmount(null); setChosenCents(cents); }}>
+													{money(cents)}
+												</button>
+											))}
+											<button type="button" className="chip" aria-pressed={otherAmount !== null} onClick={() => { setChosenCents(null); setOtherAmount(otherAmount === null ? "" : null); }}>
+												Other
 											</button>
 										</div>
-									)}
-									{lockedPlayerId ? null : (
-										<select
-											value={selectedPlayerId}
-											onChange={(e) => setSelectedPlayerId(e.target.value)}
-											aria-label="Select your name"
-											style={{
-												padding: "16px",
-												fontSize: "clamp(16px, 4vw, 20px)",
-												borderRadius: "8px",
-												border: "2px solid #d1d5db",
-												backgroundColor: "#fff",
-												color: "#1a1a1a",
-											}}
-										>
-											<option value="">Select your name</option>
-											{state.players.map((p) => (
-												<option key={p.id} value={p.id}>
-													{p.name}
-												</option>
-											))}
-										</select>
-									)}
-									<div style={{ display: "flex", gap: "12px" }}>
-										<input
-											type="number"
-											value={bidAmount}
-											onChange={(e) => setBidAmount(e.target.value)}
-											placeholder={`Min: $${minBid.toFixed(2)}`}
-											min={minBid}
-											step="1"
-											aria-label="Bid amount in dollars"
-											aria-describedby="min-bid-hint"
-											style={{
-												flex: 1,
-												padding: "16px",
-												fontSize: "clamp(16px, 4vw, 20px)",
-												borderRadius: "8px",
-												border: "2px solid #d1d5db",
-												backgroundColor: "#fff",
-											}}
-										/>
-										<button
-											onClick={handleBid}
-											disabled={!bidderId || !bidAmount || isSubmitting}
-											style={{
-												padding: "16px 32px",
-												fontSize: "clamp(16px, 4vw, 20px)",
-												...(bidderId && bidAmount ? { ...button.base, ...button.primary } : { ...button.base, ...button.disabled }),
-											}}
-											onMouseOver={(e) => {
-												if (bidderId && bidAmount) {
-													e.currentTarget.style.backgroundColor = "#1d4ed8";
-												}
-											}}
-											onMouseOut={(e) => {
-												if (bidderId && bidAmount) {
-													e.currentTarget.style.backgroundColor = "#2563eb";
-												}
-											}}
-											aria-label="Place bid"
-										>
-											{isSubmitting ? "Submitting..." : "Bid"}
-										</button>
-									</div>
-									<div
-										style={{
-											fontSize: "clamp(12px, 2.5vw, 14px)",
-											color: "#6b7280",
-											textAlign: "center",
-										}}
-										id="min-bid-hint"
-										aria-live="polite"
-									>
-										Minimum bid: <strong>${minBid.toFixed(2)}</strong>
-									</div>
-								</>
-							)}
-						</div>
-					)}
-					
-					{/* Mobile-only: show won/owned teams for host mode so they don't need to jump to Results */}
-					{isHostMode && isMobile && (
-						<div
-							style={{
-								marginTop: "18px",
-								padding: "16px",
-								borderRadius: "12px",
-								border: "1px solid #e5e7eb",
-								backgroundColor: "#f8fafc",
-								maxWidth: "520px",
-								marginLeft: "auto",
-								marginRight: "auto",
-							}}
-						>
-							<div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "12px" }}>
-								<div style={{ fontSize: "14px", fontWeight: 800, color: "#0f172a" }}>Owned Teams</div>
-								<div style={{ fontSize: "12px", color: "#475569" }}>{soldLots.length} total</div>
-							</div>
-							{soldLots.length === 0 ? (
-								<div style={{ marginTop: "10px", fontSize: "13px", color: "#64748b" }}>
-									No teams sold yet.
-								</div>
-							) : (
-								<div style={{ marginTop: "10px", display: "grid", gap: "10px" }}>
-									{soldLots.slice(0, 12).map((s) => (
-										<div
-											key={s.lotId}
-											style={{
-												padding: "12px",
-												borderRadius: "12px",
-												border: "1px solid #e2e8f0",
-												backgroundColor: "#ffffff",
-											}}
-										>
-											<div style={{ display: "flex", justifyContent: "space-between", gap: "12px" }}>
-												<div style={{ minWidth: 0 }}>
-													<div style={{ fontWeight: 800, color: "#0f172a", fontSize: "14px" }}>{s.teamName}</div>
-													<div style={{ marginTop: "2px", fontSize: "12px", color: "#475569" }}>{s.playerName}</div>
-												</div>
-												<div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-													<div style={{ fontWeight: 900, color: "#16a34a", fontSize: "14px" }}>
-														${(s.amountCents / 100).toFixed(2)}
-													</div>
-													<div style={{ marginTop: "2px", fontSize: "11px", color: "#64748b" }}>
-														{new Date(s.soldAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-													</div>
-												</div>
+										{otherAmount !== null && (
+											<div className="field">
+												<label htmlFor="other">Your bid in dollars, {money(lowest)} or more</label>
+												<input id="other" className="input" inputMode="decimal" autoComplete="off" autoFocus value={otherAmount} onChange={(e) => setOtherAmount(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void bid(e.timeStamp)} />
 											</div>
-										</div>
-									))}
-									{soldLots.length > 12 && (
-										<div style={{ fontSize: "12px", color: "#64748b", textAlign: "center" }}>
-											…and {soldLots.length - 12} more (see Results for full list)
-										</div>
-									)}
-								</div>
-							)}
-						</div>
-					)}
-
-					{currentLot?.status === "pending" && (
-						<div
-							style={{
-								textAlign: "center",
-								fontSize: "clamp(18px, 4vw, 24px)",
-								color: "#6b7280",
-								padding: "24px",
-							}}
-						>
-							Waiting for auction to start...
-						</div>
-					)}
-
-					{currentLot?.status === "sold" && (
-						<div
-							style={{
-								textAlign: "center",
-								padding: "24px",
-							}}
-						>
-							<div
-								style={{
-									fontSize: "clamp(18px, 4vw, 24px)",
-									color: "#059669",
-									fontWeight: 600,
-									marginBottom: secondsUntilNext !== null ? "16px" : "0",
-								}}
-							>
-								Sold to {highBidder} for ${((currentLot?.currentBidCents ?? 0) / 100).toFixed(2)}
+										)}
+										<button type="button" className={`btn btn-hot ${styles.bid} ${winning ? styles.winning : ""}`} disabled={submitting || sent || winning || !bidderId || !amountOk} onClick={(e) => void bid(e.timeStamp)}>
+											{submitting ? "Sending…" : sent ? "Bid is in" : winning ? "You have the high bid" : !amountOk ? `${money(lowest)} or more` : `${leading ? "Raise your own bid to" : "Bid"} ${money(amountCents!)}`}
+										</button>
+									</>
+								)}
+								{isHost && closed && lot.highBidderId && (
+									<button type="button" className={`btn ${styles.bid}`} disabled={submitting} onClick={() => void sell()}>
+										Sell to {nameOf(lot.highBidderId)} for {money(lot.currentBidCents)}
+									</button>
+								)}
 							</div>
-							{secondsUntilNext !== null && (
-								<div
-									style={{
-										fontSize: "clamp(14px, 3vw, 18px)",
-										color: "#6b7280",
-										fontWeight: 500,
-									}}
-								>
-									Next team in {secondsUntilNext} seconds...
-								</div>
-							)}
+						</>
+					) : lot ? (
+						sold.length ? (
+							<>
+								<TeamPanel team={lot.team} top={`Team ${lot.orderIndex + 1} of ${state.lots.length}`} />
+								<div className={styles.wait}><p className="display">Up next</p><p>Bidding opens when the host starts the clock.</p></div>
+							</>
+						) : (
+							<div className={styles.lobby}>
+								<h1 className="display">{state.event.name}</h1>
+								<p>{invite ? `You’re in, ${nameOf(invite.playerId) ?? "player"}. ` : ""}{plural(state.lots.length, "team")}, {plural(state.players.length, "player")}. Keep this page open. It starts when the host opens the first team.</p>
+							</div>
+						)
+					) : (
+						<div className={styles.lobby}>
+							<h1 className="display">{finished ? "That’s a wrap" : state.event.name}</h1>
+							<p>{finished ? "Every team has an owner." : "The host is still adding teams. Keep this page open."}</p>
+							{finished && <a href={results} className="btn btn-hot">See the results</a>}
 						</div>
 					)}
+					{invite && lot && <p className={styles.bidder}>Bidding as <strong>{nameOf(invite.playerId)}</strong></p>}
 				</div>
 
-				{/* Secondary Info (Collapsible on mobile) */}
-				<div
-					style={{
-						display: "grid",
-						gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))",
-						gap: "16px",
-						marginTop: "24px",
-					}}
-				>
-					{/* Status Card */}
-					<div
-						style={{
-							backgroundColor: "#f9fafb",
-							borderRadius: "12px",
-							padding: "20px",
-							border: "1px solid #e5e7eb",
-						}}
-					>
-						<div style={{ fontSize: "14px", color: "#6b7280", marginBottom: "8px", fontWeight: 600 }}>
-							Status
-						</div>
-						<div style={{ fontSize: "20px", fontWeight: 700, color: "#1a1a1a" }}>
-							{currentLot?.status === "open"
-								? "Live"
-								: currentLot?.status === "pending"
-									? "Pending"
-									: "Sold"}
-						</div>
-					</div>
-
-					{/* Next Team Card */}
-					{currentLot && (
-						<div
-							style={{
-								backgroundColor: "#f9fafb",
-								borderRadius: "12px",
-								padding: "20px",
-								border: "1px solid #e5e7eb",
-							}}
-						>
-							<div style={{ fontSize: "14px", color: "#6b7280", marginBottom: "8px", fontWeight: 600 }}>
-								Next Team
-							</div>
-							<div style={{ fontSize: "18px", fontWeight: 600, color: "#1a1a1a" }}>
-								Coming soon...
-							</div>
-						</div>
+				<p role="status" className="sr">{announcement}</p>
+				<div className={styles.boards}>
+					{invite && (
+						<section>
+							<h2><span>Your teams</span> <span className="num">{mine.length ? `${money(mineCents)} spent` : ""}</span></h2>
+							{mine.length ? (
+								<ul>{mine.map((s) => <TeamRow key={s.lotId} name={s.teamName} value={money(s.amountCents)} />)}</ul>
+							) : (
+								<p className="hint">None yet. Go get one.</p>
+							)}
+						</section>
+					)}
+					{state.recentBids.length > 0 && lot?.status === "open" && (
+						<section>
+							<h2>Bids on this team</h2>
+							<ol className={styles.bids}>
+								{state.recentBids.slice(0, 5).map((b) => <li key={b.id}><span>{b.playerName}</span><span className="num">{money(b.amountCents)}</span></li>)}
+							</ol>
+						</section>
+					)}
+					{sold.length > 0 && (
+						<section>
+							<h2><span>Sold</span> <span className="num">{money(sold.reduce((sum, s) => sum + s.amountCents, 0))} in sales</span></h2>
+							<ul>{sold.map((s) => <TeamRow key={s.lotId} name={s.teamName} detail={s.playerName} value={money(s.amountCents)} />)}</ul>
+						</section>
+					)}
+					{toCome.length > 0 && (
+						<section>
+							<h2><span>Still to come</span> <span className="num">{toCome.length}</span></h2>
+							<ul>{toCome.map((team) => <TeamRow key={team.id} name={team.name} />)}</ul>
+						</section>
 					)}
 				</div>
-			</div>
-			</div>
-		</div>
+			</main>
+		</>
 	);
 }
