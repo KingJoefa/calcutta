@@ -1,13 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import { money } from "../lib/format";
 import { HOST_TOKEN_HEADER } from "../lib/hostHeader";
 import { findResultProblem, type PlayerSettlement, type Wins } from "../lib/payout";
 import type { PayoutRound } from "../lib/tournaments";
+import styles from "./ResultsDashboard.module.css";
 
-const money = (cents: number) => `${cents < 0 ? "-" : ""}$${(Math.abs(cents) / 100).toFixed(2)}`;
-const cell = { padding: "8px 10px", borderBottom: "1px solid rgba(255,255,255,0.08)" } as const;
-const right = { ...cell, textAlign: "right" } as const;
 
 /** Who is owed what, given the results entered so far. */
 export function SettlementTable({
@@ -22,32 +21,29 @@ export function SettlementTable({
 	remainingCents: number;
 }) {
 	return (
-		<div style={{ overflowX: "auto" }}>
-			<table style={{ width: "100%", borderCollapse: "collapse" }}>
+		<>
+			<table className={styles.table}>
 				<thead>
-					<tr style={{ color: "#9ca3af", fontSize: "13px" }}>
-						<th scope="col" style={{ ...cell, textAlign: "left" }}>Player</th>
-						{["Teams bought", "Buy-in", "Winnings", "Balance"].map((label) => (
-							<th key={label} scope="col" style={right}>{label}</th>
-						))}
+					<tr>
+						<th scope="col">Player</th>
+						<th scope="col">Spent</th>
+						<th scope="col">Won</th>
+						<th scope="col">Balance</th>
 					</tr>
 				</thead>
 				<tbody>
 					{[...players].sort((a, b) => b.netCents - a.netCents).map((p) => (
 						<tr key={p.playerId}>
-							<th scope="row" style={{ ...cell, textAlign: "left" }}>{names[p.playerId] ?? "Unknown"}</th>
-							<td style={right}>{money(p.spentCents)}</td>
-							<td style={right}>{money(p.anteCents)}</td>
-							<td style={right}>{money(p.winningsCents)}</td>
-							<td style={{ ...right, fontWeight: 700, color: p.netCents < 0 ? "#f87171" : "#22c55e" }}>{money(p.netCents)}</td>
+							<th scope="row">{names[p.playerId] ?? "Unknown"}</th>
+							<td>{money(p.spentCents + p.anteCents)}</td>
+							<td>{money(p.winningsCents)}</td>
+							<td className={`${styles.balance} ${p.netCents < 0 ? "bad" : "good"}`}>{money(p.netCents)}</td>
 						</tr>
 					))}
 				</tbody>
 			</table>
-			<p style={{ color: "#9ca3af", fontSize: "13px", marginTop: "10px" }}>
-				Paid out so far: {money(paidCents)}. Still in the pot: {money(remainingCents)}.
-			</p>
-		</div>
+			<p className="hint">Won so far: {money(paidCents)}. Still to be won: {money(remainingCents)}.</p>
+		</>
 	);
 }
 
@@ -96,19 +92,17 @@ export function ResultsEntry({
 	};
 
 	return (
-		<div>
-			<div style={{ overflowX: "auto" }}>
-				<table style={{ width: "100%", borderCollapse: "collapse" }}>
+		<>
+			<div className={styles.scroll}>
+				<table className={`${styles.table} ${styles.grid}`}>
 					<thead>
-						<tr style={{ color: "#9ca3af", fontSize: "13px" }}>
-							<th scope="col" style={{ ...cell, textAlign: "left" }}>Team</th>
+						<tr>
+							<th scope="col">Team</th>
 							{rounds.map((round) => (
-								<th key={round.key} scope="col" style={{ ...cell, textAlign: "center" }}>
+								<th key={round.key} scope="col">
 									{round.label}
 									{round.winners !== null && (
-										<div style={{ fontWeight: 400 }}>
-											{Object.values(wins).filter((won) => won.includes(round.key)).length}/{round.winners}
-										</div>
+										<small>{Object.values(wins).filter((won) => won.includes(round.key)).length} of {round.winners}</small>
 									)}
 								</th>
 							))}
@@ -117,16 +111,18 @@ export function ResultsEntry({
 					<tbody>
 						{teams.map((team) => (
 							<tr key={team.id}>
-								<th scope="row" style={{ ...cell, textAlign: "left" }}>{team.name}</th>
+								<th scope="row">{team.name}</th>
 								{rounds.map((round) => (
-									<td key={round.key} style={{ ...cell, textAlign: "center" }}>
-										<input
-											type="checkbox"
-											aria-label={`${team.name} won ${round.label}`}
-											checked={wins[team.id]?.includes(round.key) ?? false}
-											onChange={() => toggle(team.id, round.key)}
-											style={{ width: "20px", height: "20px" }}
-										/>
+									<td key={round.key}>
+										<label>
+											<input
+												type="checkbox"
+												aria-label={`${team.name} won ${round.label}`}
+												checked={wins[team.id]?.includes(round.key) ?? false}
+												onChange={() => toggle(team.id, round.key)}
+											/>
+											<span aria-hidden="true" className={styles.roundName}>{round.label}</span>
+										</label>
 									</td>
 								))}
 							</tr>
@@ -134,18 +130,12 @@ export function ResultsEntry({
 					</tbody>
 				</table>
 			</div>
-			<div role="status" style={{ minHeight: "24px", margin: "10px 0", color: "#fbbf24" }}>{error ?? problem}</div>
-			<button
-				type="button"
-				onClick={save}
-				disabled={saving || problem !== null}
-				style={{
-					padding: "10px 16px", borderRadius: "10px", border: "none", fontWeight: 700, color: "#041308",
-					background: saving || problem ? "#6b7280" : "#22c55e", cursor: saving || problem ? "not-allowed" : "pointer",
-				}}
-			>
-				{saving ? "Saving..." : "Save results"}
-			</button>
-		</div>
+			<p role="status" className={`${styles.status} bad`}>{error ?? problem}</p>
+			<div className={styles.actions}>
+				<button type="button" className="btn btn-hot" onClick={save} disabled={saving || problem !== null}>
+					{saving ? "Saving…" : "Save results"}
+				</button>
+			</div>
+		</>
 	);
 }

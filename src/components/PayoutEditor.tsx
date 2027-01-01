@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { HOST_TOKEN_HEADER } from "../lib/hostHeader";
 import { customKnockoutRounds, roundsFitTeams, totalBasisPoints, type PayoutRound } from "../lib/tournaments";
-
-const button = { padding: "10px 16px", borderRadius: "10px", border: "none", fontWeight: 700 } as const;
+import styles from "./ResultsDashboard.module.css";
 
 /** Host only, until results are saved: change what each round pays. */
 export function PayoutEditor({
@@ -48,56 +47,40 @@ export function PayoutEditor({
 	};
 
 	return (
-		<div>
+		<>
 			{!roundsFitTeams(draft, teamCount) && (
-				<p role="alert" style={{ color: "#fbbf24", marginBottom: "12px" }}>
-					These rounds do not match the {teamCount} teams in this event, so some results could not be entered.
-					Agree new payouts with your players before saving.
+				<p role="alert" className="notice">
+					These rounds don’t match the {teamCount} teams in this auction, so some results couldn’t be entered. Agree new
+					payouts with your players, then save them here.
 				</p>
 			)}
-			<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "12px" }}>
+			<div className={styles.shares}>
 				{draft.map((round) => (
-					<label key={round.key} style={{ display: "grid", gap: "4px", fontSize: "14px" }}>
-						{round.label}
-						{round.winners !== null && ` (${round.winners} ${round.winners === 1 ? "winner" : "winners"})`} %
+					<div key={round.key} className="field">
+						<label htmlFor={`payout-${round.key}`}>{round.label}, % {round.winners !== null && round.winners > 1 ? `for each of ${round.winners} winners` : "for the winner"}</label>
 						<input
+							id={`payout-${round.key}`}
+							className="input"
 							type="number"
+							inputMode="decimal"
 							step="0.01"
 							min="0"
 							max="100"
 							value={shareOf(round)}
-							onChange={(e) => {
-								const { value } = e.currentTarget;
-								setShares((prev) => ({ ...prev, [round.key]: value }));
-							}}
-							style={{ padding: "8px", borderRadius: "8px", border: "1px solid #374151", background: "#111827", color: "#e5e7eb" }}
+							onChange={(e) => setShares({ ...shares, [round.key]: e.target.value })}
 						/>
-					</label>
+					</div>
 				))}
 			</div>
-			<div role="status" style={{ margin: "12px 0", color: error || total !== 100 ? "#fbbf24" : "#9ca3af" }}>
-				{error ?? `Total paid out: ${total}% of the pot${total === 100 ? "" : " (must be 100%)"}`}
-			</div>
-			<div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
-				<button
-					type="button"
-					onClick={save}
-					disabled={!canSave}
-					style={{ ...button, color: "#041308", background: canSave ? "#22c55e" : "#6b7280", cursor: canSave ? "pointer" : "not-allowed" }}
-				>
-					{saving ? "Saving..." : "Save payouts"}
-				</button>
-				<button
-					type="button"
-					onClick={() => {
-						setDraft(customKnockoutRounds(teamCount));
-						setShares({});
-					}}
-					style={{ ...button, color: "#e5e7eb", background: "#1f2937", cursor: "pointer" }}
-				>
+			<p role="status" className={`${styles.status} ${error || total !== 100 ? "bad" : "good"}`}>
+				{error ?? (total === 100 ? "Adds up to 100% of the pot." : `Adds up to ${total}%. It has to be exactly 100%.`)}
+			</p>
+			<div className={styles.actions}>
+				<button type="button" className="btn btn-hot" onClick={save} disabled={!canSave}>{saving ? "Saving…" : "Save payouts"}</button>
+				<button type="button" className="btn" onClick={() => { setDraft(customKnockoutRounds(teamCount)); setShares({}); }}>
 					Use knockout rounds for {teamCount} teams
 				</button>
 			</div>
-		</div>
+		</>
 	);
 }

@@ -59,12 +59,12 @@ export async function GET(
 			return {
 				Player: p.name,
 				Handle: p.handle ?? "",
-				"Teams Won": teamsWonByPlayer[p.id].join("; "),
-				"Total Spent": totalSpent.toFixed(2),
-				"Ante Paid": antePaid.toFixed(2),
-				"Net Amount Owed": netOwed.toFixed(2),
-				Winnings: ((settled.get(p.id)?.winningsCents ?? 0) / 100).toFixed(2),
-				"Final Balance": ((settled.get(p.id)?.netCents ?? 0) / 100).toFixed(2),
+				"Teams bought": teamsWonByPlayer[p.id].join("; "),
+				"Spent on teams": totalSpent.toFixed(2),
+				"Buy-in": antePaid.toFixed(2),
+				"Total spent": netOwed.toFixed(2),
+				Won: ((settled.get(p.id)?.winningsCents ?? 0) / 100).toFixed(2),
+				Balance: ((settled.get(p.id)?.netCents ?? 0) / 100).toFixed(2),
 			};
 		});
 
@@ -116,7 +116,7 @@ export async function GET(
 		});
 	} catch (err) {
 		console.error(err);
-		return NextResponse.json({ error: "Internal error" }, { status: 500 });
+		return NextResponse.json({ error: "Something went wrong on our side. Refresh the page, then try again." }, { status: 500 });
 	}
 }
 

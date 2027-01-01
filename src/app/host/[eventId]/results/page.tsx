@@ -1,3 +1,4 @@
+import { EventNotFound } from "@/components/MessagePage";
 import { prisma } from "../../../../lib/prisma";
 import { HostKeyKeeper } from "../../../../components/HostKeyKeeper";
 import { ResultsDashboard } from "../../../../components/ResultsDashboard";
@@ -7,10 +8,11 @@ import { readHostKey } from "../../../../lib/hostAccess";
 import { settleEvent } from "../../../../lib/settlement";
 import { validatePlayerToken } from "../../../../lib/playerToken";
 
+export const metadata = { title: "Results" };
 export const dynamic = "force-dynamic";
 
 async function getResultsData(eventId: string) {
-	const [event, players, lots, sales, ledger, bidsAgg, teamResults] = await prisma.$transaction([
+	const [event, players, lots, sales, ledger, teamResults] = await prisma.$transaction([
 		prisma.event.findUnique({
 			where: { id: eventId },
 			include: { ruleSet: true },
@@ -27,10 +29,6 @@ async function getResultsData(eventId: string) {
 			orderBy: { finalizedAt: "desc" },
 		}),
 		prisma.ledgerEntry.findMany({ where: { eventId } }),
-		prisma.bid.aggregate({
-			where: { eventId },
-			_sum: { amountCents: true },
-		}),
 		prisma.teamResult.findMany({ where: { eventId } }),
 	]);
 
@@ -41,7 +39,6 @@ async function getResultsData(eventId: string) {
 		sales,
 		ledger,
 		ruleSet: event.ruleSet,
-		allBidsCents: bidsAgg._sum.amountCents ?? 0,
 	});
 
 	const owners = buildOwnerBreakdown({
@@ -83,7 +80,7 @@ export default async function ResultsPage({
 	const { eventId } = await params;
 	const data = await getResultsData(eventId);
 	if (!data) {
-		return <div>Event not found</div>;
+		return <EventNotFound />;
 	}
 
 	// Link back to the screen this viewer came from: host dashboard, own invite, or view-only.
@@ -104,6 +101,7 @@ export default async function ResultsPage({
 			resultsHref={ownHref}
 			hostToken={hostToken}
 			settlement={settlement}
+			payoutBasis={data.event.ruleSet?.payoutBasis ?? "total_pot"}
 			playerNames={data.playerNames}
 			teams={data.teams}
 			eventId={eventId}
