@@ -63,7 +63,7 @@ describe("host-only endpoints", () => {
 		for (const token of [undefined, "0".repeat(24), generateHostToken("e2"), generatePlayerToken("e1", "ann")]) {
 			const res = await call(token);
 			expect(res.status).toBe(403);
-			expect(await res.json()).toEqual({ error: "Host access required" });
+			expect(await res.json()).toEqual({ error: "Only the host can do that. Open your host link and try again." });
 		}
 		expect(db.data).toEqual(before);
 	});
@@ -79,7 +79,7 @@ describe("who can bid", () => {
 	it("refuses a bid with no invite token", async () => {
 		const res = await bid({});
 		expect(res.status).toBe(403);
-		expect((await res.json()).error).toMatch(/invite link/i);
+		expect((await res.json()).error).toMatch(/link your host sent you/i);
 	});
 
 	it("refuses a caller who only claims to be the host", async () => {

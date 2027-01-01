@@ -10,7 +10,7 @@ export async function respondWith(label: string, action: () => Promise<Record<st
 			return NextResponse.json({ error: err.message }, { status: err.status });
 		}
 		console.error(`${label} failed:`, err);
-		return NextResponse.json({ error: "Internal error" }, { status: 500 });
+		return NextResponse.json({ error: "Something went wrong on our side. Refresh the page, then try again." }, { status: 500 });
 	}
 }
 

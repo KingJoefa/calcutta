@@ -92,7 +92,7 @@ export function openLot(
 	return withLockedLot(lotId, hostOnly, async (tx, lot) => {
 		if (lot.status !== "pending") {
 			throw new AuctionError(
-				`Team is already ${lot.status === "open" ? "open for bidding" : "sold"}. Please refresh the page to see the current status.`,
+				`This team is already ${lot.status === "open" ? "open for bidding" : "sold"}. Refresh the page to catch up.`,
 			);
 		}
 		const otherOpen = await tx.lot.findFirst({ where: { eventId: lot.eventId, status: "open" } });
@@ -134,26 +134,26 @@ export function placeBid(
 	const asHost = !token;
 	const authorize = (eventId: string) => {
 		if (token) {
-			if (!validatePlayerToken({ eventId, playerId, token })) throw new AuctionError("Invalid player token", 403);
+			if (!validatePlayerToken({ eventId, playerId, token })) throw new AuctionError("Your link doesn’t work. Ask the host to send it again.", 403);
 		} else if (!validateHostToken({ eventId, token: hostToken })) {
-			throw new AuctionError("Use your personal invite link to bid", 403);
+			throw new AuctionError("To bid, open the link your host sent you.", 403);
 		}
 	};
 
 	return withLockedLot(lotId, authorize, async (tx, lot) => {
-		if (lot.status !== "open") throw new AuctionError("Lot not open");
-		if (lot.pausedAt) throw new AuctionError("Bidding is paused");
+		if (lot.status !== "open") throw new AuctionError("This team isn’t open for bidding. Check the screen for the current team.");
+		if (lot.pausedAt) throw new AuctionError("Bidding is paused. Wait for the host to restart the clock.");
 
 		const nowMs = Date.now();
 		const closesAtMs = lot.closesAt?.getTime() ?? nowMs;
 		if (closesAtMs <= nowMs && !asHost) {
-			throw new AuctionError("Bidding is closed. Only the host can place bids when the timer reaches 0.");
+			throw new AuctionError("Time’s up. Only the host can add a bid now.");
 		}
 		const { minIncrementCents, antiSnipeExtensionSeconds } = lot.ruleSet;
 		const minimum = lot.currentBidCents + minIncrementCents;
 		if (amountCents < minimum) {
 			throw new AuctionError(
-				`Bid must be at least ${dollars(minimum)} (current bid: ${dollars(lot.currentBidCents)}, minimum increment: ${dollars(minIncrementCents)})`,
+				`Too low. Bid ${dollars(minimum)} or more.`,
 			);
 		}
 		await requirePlayerInEvent(tx, playerId, lot.eventId);
@@ -198,7 +198,7 @@ export function togglePause(lotId: string, hostToken: string | null) {
 
 export function sellLot(lotId: string, hostToken: string | null) {
 	return withLockedLot(lotId, (eventId) => requireHost(eventId, hostToken), async (tx, lot) => {
-		if (lot.status !== "open") throw new AuctionError("Lot not open");
+		if (lot.status !== "open") throw new AuctionError("This team isn’t open for bidding. Check the screen for the current team.");
 		if (!lot.highBidderId) throw new AuctionError("No bid to accept");
 
 		const { eventId, highBidderId: playerId, currentBidCents: amountCents } = lot;
