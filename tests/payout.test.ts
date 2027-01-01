@@ -1,138 +1,69 @@
-import { describe, it, expect } from "vitest";
-import {
-	computePayoutProjections,
-	computePayoutsFromResults,
-	computeTotalPotCents,
-} from "../src/lib/payout";
+import { describe, expect, it } from "vitest";
+import { computePayouts, findResultProblem } from "../src/lib/payout";
+import { TOURNAMENTS, customKnockoutRounds } from "../src/lib/tournaments";
 
-describe("payout engine", () => {
-	it("allocates round percentages correctly", () => {
-		const ruleSet = {
-			id: "rs1",
-			eventId: "e1",
-			anteCents: 0,
-			minIncrementCents: 100,
-			auctionTimerSeconds: 30,
-			antiSnipeExtensionSeconds: 10,
-			roundAllocations: {
-				wildcard: 0.1,
-				divisional: 0.2,
-				conference: 0.3,
-				superbowl: 0.4,
-			},
-			additiveCombos: true,
-			createdAt: new Date(),
-			updatedAt: new Date(),
-		} as any;
-		const sales = [
-			{
-				id: "s1",
-				eventId: "e1",
-				lotId: "t1",
-				entrantId: "A",
-				amountCents: 10000,
-				finalizedAt: new Date(),
-				team: { id: "t1", name: "Team1" },
-				entrant: { id: "A", name: "Alice" },
-			},
-			{
-				id: "s2",
-				eventId: "e1",
-				lotId: "t2",
-				entrantId: "B",
-				amountCents: 5000,
-				finalizedAt: new Date(),
-				team: { id: "t2", name: "Team2" },
-				entrant: { id: "B", name: "Bob" },
-			},
-		] as any;
-		const proj = computePayoutProjections({ ruleSet, sales });
-		expect(proj["A"].totalPotentialCents).toBe(
-			Math.floor(10000 * 0.1) +
-				Math.floor(10000 * 0.2) +
-				Math.floor(10000 * 0.3) +
-				Math.floor(10000 * 0.4),
-		);
-		expect(proj["B"].totalPotentialCents).toBe(
-			Math.floor(5000 * 0.1) +
-				Math.floor(5000 * 0.2) +
-				Math.floor(5000 * 0.3) +
-				Math.floor(5000 * 0.4),
-		);
+const rounds = customKnockoutRounds(4); // semifinal: 2 winners at 25%, final: 1 winner at 50%
+const sales = [
+	{ teamId: "t1", playerId: "ann", amountCents: 6000 },
+	{ teamId: "t2", playerId: "ben", amountCents: 1000 },
+	{ teamId: "t3", playerId: "ann", amountCents: 500 },
+	{ teamId: "t4", playerId: "ben", amountCents: 500 },
+];
+const antes = [{ playerId: "ann", amountCents: 1000 }, { playerId: "ben", amountCents: 1000 }, { playerId: "cat", amountCents: 1000 }];
+const base = { rounds, payoutBasis: "total_pot" as const, includeAnteInPot: true, sales, antes, wins: {} as Record<string, string[]> };
+
+describe("payouts", () => {
+	it("owes nothing before any result, and shows what everyone put in", () => {
+		const result = computePayouts(base);
+		expect(result).toMatchObject({ potCents: 11_000, paidCents: 0, remainingCents: 11_000 });
+		expect(result.players).toEqual([
+			{ playerId: "ann", spentCents: 6500, anteCents: 1000, winningsCents: 0, netCents: -7500 },
+			{ playerId: "ben", spentCents: 1500, anteCents: 1000, winningsCents: 0, netCents: -2500 },
+			{ playerId: "cat", spentCents: 0, anteCents: 1000, winningsCents: 0, netCents: -1000 },
+		]);
+	});
+
+	it("pays each round a team wins and settles to zero when the tournament ends", () => {
+		const result = computePayouts({ ...base, wins: { t1: ["r1"], t2: ["r1", "r2"] } });
+		expect(result.teams).toEqual([
+			{ teamId: "t1", playerId: "ann", centsByRound: { r1: 2750 }, totalCents: 2750 },
+			{ teamId: "t2", playerId: "ben", centsByRound: { r1: 2750, r2: 5500 }, totalCents: 8250 },
+		]);
+		expect(result.remainingCents).toBe(0);
+		expect(result.players.reduce((sum, p) => sum + p.netCents, 0)).toBe(0);
+	});
+
+	it("rounds down to whole cents without floating point error", () => {
+		const oneRound = [{ key: "f", label: "Final", winners: 1, basisPoints: 2900 }];
+		const one = [{ teamId: "t", playerId: "ann", amountCents: 100 }];
+		expect(computePayouts({ ...base, rounds: oneRound, sales: one, antes: [], wins: { t: ["f"] } }).paidCents).toBe(29);
+	});
+
+	it("can leave antes out of the pot, and can pay from each team's own price", () => {
+		expect(computePayouts({ ...base, includeAnteInPot: false }).potCents).toBe(8000);
+		expect(computePayouts({ ...base, payoutBasis: "team_price", wins: { t1: ["r1"] } }).paidCents).toBe(1500);
 	});
 });
 
-describe("payout engine - total pot and results", () => {
-	const baseRuleSet = {
-		roundAllocations: {
-			wildcard: 0.04,
-			divisional: 0.06,
-			conference: 0.12,
-			superbowl: 0.28,
-		},
-		payoutBasis: "total_pot",
-		includeAnteInPot: true,
-	} as any;
+describe("checking entered results", () => {
+	const names = { t1: "One", t2: "Two", t3: "Three", t4: "Four" };
 
-	it("computes potential payouts from total pot", () => {
-		const sales = [
-			{ teamId: "t1", playerId: "A", amountCents: 10000 },
-			{ teamId: "t2", playerId: "B", amountCents: 5000 },
-		] as any;
-		const anteLedger = [
-			{ playerId: "A", amountCents: 2000 },
-			{ playerId: "B", amountCents: 2000 },
-		];
-		const totalPot = computeTotalPotCents({ sales, anteLedger });
-		const proj = computePayoutProjections({
-			ruleSet: baseRuleSet,
-			sales,
-			anteLedger,
-			totalPotCents: totalPot,
-		});
-		const expectedRound = (pct: number) => Math.floor(totalPot * pct);
-		expect(proj["A"].byTeam["t1"].amountCentsByRound["wildcard"]).toBe(
-			expectedRound(0.04),
-		);
-		expect(proj["A"].totalPotentialCents).toBe(
-			expectedRound(0.04) +
-				expectedRound(0.06) +
-				expectedRound(0.12) +
-				expectedRound(0.28),
-		);
+	it("accepts a normal bracket", () => {
+		expect(findResultProblem(rounds, { t1: ["r1"], t2: ["r1", "r2"] }, names)).toBeNull();
 	});
 
-	it("distributes winnings by round and nets per player", () => {
-		const sales = [
-			{ teamId: "t1", playerId: "A", amountCents: 10000 },
-			{ teamId: "t2", playerId: "B", amountCents: 5000 },
-		] as any;
-		const anteLedger = [
-			{ playerId: "A", amountCents: 2000 },
-			{ playerId: "B", amountCents: 2000 },
-		];
-		const teamResults = [
-			{ teamId: "t1", roundResults: { wildcard: "W", divisional: "L" } },
-			{ teamId: "t2", roundResults: { wildcard: "W", divisional: "W", conference: "L" } },
-		];
+	it("rejects more winners than a round has", () => {
+		expect(findResultProblem(rounds, { t1: ["r1"], t2: ["r1"], t3: ["r1"] }, names)).toMatch(/only 2 winners/i);
+	});
 
-		const { playerPayouts, totalPotCents } = computePayoutsFromResults({
-			ruleSet: baseRuleSet,
-			sales,
-			anteLedger,
-			teamResults,
-		});
+	it("rejects a win in a round the team never reached", () => {
+		expect(findResultProblem(rounds, { t1: ["r2"] }, names)).toMatch(/One.*Semifinal/);
+	});
 
-		const roundShare = (pct: number) => Math.floor(totalPotCents * pct);
-		expect(playerPayouts["A"].winningsByRound["wildcard"]).toBe(roundShare(0.04));
-		expect(playerPayouts["B"].winningsByRound["wildcard"]).toBe(roundShare(0.04));
-		expect(playerPayouts["B"].winningsByRound["divisional"]).toBe(roundShare(0.06));
-
-		expect(playerPayouts["A"].spentAnteCents).toBe(2000);
-		expect(playerPayouts["A"].spentBidsCents).toBe(10000);
-		expect(playerPayouts["A"].netCents).toBe(
-			playerPayouts["A"].totalWinningsCents - 12000,
-		);
+	it("allows as many first-round byes as the format has", () => {
+		const nfl = TOURNAMENTS.football_playoffs.rounds;
+		expect(findResultProblem(nfl, { t1: ["divisional"], t2: ["divisional"] }, names)).toBeNull();
+		expect(findResultProblem(nfl, { t1: ["divisional"], t2: ["divisional"], t3: ["divisional"] }, names)).toMatch(/Wild Card/);
+		expect(findResultProblem(nfl, { t1: ["conference"] }, names)).toMatch(/Divisional/);
 	});
 });
-

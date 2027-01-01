@@ -1,3 +1,5 @@
+> **Historical, from January 2026.** It no longer describes the app. See [README.md](./README.md).
+
 # Quick Start: Critical Fixes for Load Testing
 
 **Status:** 🔴 **CRITICAL - System failed load test with 20 users**

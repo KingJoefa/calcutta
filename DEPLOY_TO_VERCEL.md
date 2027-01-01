@@ -1,92 +1,50 @@
-# Deploy to Vercel - Quick Guide
+# Deploy to Vercel
 
-## ✅ What's Done
+Pushing to `main` deploys production. Pushing any other branch makes a preview.
 
-Your app is now configured to work on **Vercel's free tier** using Server-Sent Events (SSE) instead of WebSocket. The code automatically:
-- Uses **SSE** on Vercel (free tier compatible)
-- Uses **WebSocket** locally if `NEXT_PUBLIC_WS_PORT` is set (for development)
+## Environment variables
 
-## 🚀 Deployment Steps
+Set these in Vercel under Project → Settings → Environment Variables:
 
-### 1. Push to GitHub
-```bash
-git add .
-git commit -m "Add SSE support for Vercel deployment"
-git push
-```
-
-### 2. Deploy to Vercel
-
-1. Go to [vercel.com](https://vercel.com) and sign in
-2. Click **"Add New Project"**
-3. Import your GitHub repository
-4. Vercel will auto-detect Next.js
-
-### 3. Set Environment Variables
-
-In Vercel Dashboard → Your Project → Settings → Environment Variables:
-
-```
-DATABASE_URL=postgresql://... (your Supabase connection string)
-PLAYER_TOKEN_SECRET=... (a long random value, e.g. from `openssl rand -hex 32`)
-```
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | Supabase **transaction pooler** string: port `6543`, ending `?pgbouncer=true&connection_limit=5` |
+| `PLAYER_TOKEN_SECRET` | A long random value, e.g. from `openssl rand -hex 32` |
 
 `PLAYER_TOKEN_SECRET` signs host and invite links. Without it, production refuses to create events or accept host actions and bids. Changing it invalidates every link already sent.
 
-**Important**: Do NOT set `NEXT_PUBLIC_WS_PORT` - leave it unset so SSE is used.
+Give previews their own database. A preview that shares production's `DATABASE_URL` writes to real auctions.
 
-### 4. Deploy
+## Region
 
-Click **"Deploy"** and wait ~2-3 minutes.
+`vercel.json` runs the app in Oregon (`pdx1`), next to the database in `us-west-2`. Each bid needs about a dozen database round trips, so a distant region makes bidding take seconds. If the database moves, change the region with it.
 
-### 5. Test
+## Database changes
 
-Once deployed, you'll get a URL like: `https://your-project.vercel.app`
+Apply migrations **before** deploying code that needs them. Use the port `5432` connection string, because migrations do not work through the transaction pooler:
 
-Test:
-- ✅ Create an event
-- ✅ Open a team
-- ✅ Place bids (should update in real-time)
-- ✅ Timer countdown
-- ✅ CSV export
+```bash
+DATABASE_URL='<port 5432 string>' npx prisma migrate deploy
+```
 
-## 🎉 That's It!
+### Once, for a database created before migrations existed
 
-Your app is now live and shareable! Anyone with the link can:
-- View the auction (`/audience/[eventId]`)
-- See updates instantly
+Tables made with `prisma db push` have no migration history, so `migrate deploy` stops with error P3005. First check that the database matches the starting point:
 
-Bidding needs a player's personal invite link, and running the auction needs the private host link.
+```bash
+DATABASE_URL='<port 5432 string>' npx prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --script
+```
 
-## 💰 Cost
+The only difference should be adding `Event.version`. Then mark the starting point as done and apply the rest:
 
-- **Vercel**: Free (Hobby plan)
-- **Supabase Database**: Free tier (up to 500MB)
-- **Total**: $0/month
+```bash
+DATABASE_URL='<port 5432 string>' npx prisma migrate resolve --applied 0_init
+```
 
-## 🔧 Local Development
+```bash
+DATABASE_URL='<port 5432 string>' npx prisma migrate deploy
+```
 
-To use WebSocket locally (optional):
-1. Set `NEXT_PUBLIC_WS_PORT=4000` in your `.env.local`
-2. The WebSocket server will start automatically
-3. Otherwise, it uses SSE (which also works locally)
+## After deploying
 
-## 📝 Notes
-
-- SSE works great for low-use personal projects
-- Real-time updates work perfectly
-- No external services needed
-- Works on Vercel free tier
-
-## 🐛 Troubleshooting
-
-**Real-time updates not working?**
-- Check browser console for errors
-- Verify `DATABASE_URL` is set correctly
-- Make sure you're not setting `NEXT_PUBLIC_WS_PORT` in Vercel
-
-**Build fails?**
-- Check that Prisma client generates (`prisma generate` runs automatically)
-- Verify all environment variables are set
-
-
+Follow [QA_SMOKE_PLAN.md](./QA_SMOKE_PLAN.md).

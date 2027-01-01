@@ -1,3 +1,5 @@
+> **Historical, from January 2026.** It no longer describes the app. See [README.md](./README.md).
+
 # Executive Summary - Load Test Results
 
 **Date:** January 9, 2026

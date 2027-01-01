@@ -1,61 +1,13 @@
 "use client";
 
 import { useEffect, useState, useRef, useMemo } from "react";
-import { connectWs, type Message, type ConnectionStatus } from "../client/wsClient";
+import { useAuction } from "../client/useAuction";
+import type { AuctionState } from "../server/auctionState";
 import { AuctionTimeline } from "./AuctionTimeline";
 import { MonitoringDashboard } from "./MonitoringDashboard";
 import { monitoredFetch } from "../lib/monitoring";
 import { audienceHref, presenterHref, resultsHref } from "../lib/auctionLinks";
 import { playBuzzer, playWarningBeep, initAudio } from "../lib/audioEffects";
-
-type Player = { id: string; name: string; handle?: string | null };
-type Team = { id: string; name: string; seed?: number | null; region?: string | null; bracket?: string | null };
-type Lot = {
-	id: string;
-	orderIndex: number;
-	status: "pending" | "open" | "sold";
-	currentBidCents: number;
-	highBidderId: string | null;
-	acceptedBidderId: string | null;
-	openedAt: string | null;
-	closesAt: string | null;
-	pausedAt: string | null;
-	pauseDurationSeconds: number;
-	team: Team;
-};
-type Bid = {
-	id: string;
-	lotId: string;
-	playerId: string;
-	playerName: string;
-	amountCents: number;
-	createdAt: string;
-	teamName: string;
-};
-
-type SoldLot = {
-	lotId: string;
-	teamName: string;
-	playerId: string;
-	playerName: string;
-	amountCents: number;
-	soldAt: string;
-};
-
-type AuctionState = {
-	event: { id: string; name: string; status: string };
-	ruleSet: {
-		auctionTimerSeconds: number;
-		antiSnipeExtensionSeconds: number;
-		minIncrementCents: number;
-		intermissionSeconds: number;
-	} | null;
-	players: Player[];
-	lots: Lot[];
-	currentLot: Lot | null;
-	recentBids: Bid[];
-	soldLots?: SoldLot[];
-};
 
 export function PresenterDashboard({
 	eventId,
@@ -69,10 +21,8 @@ export function PresenterDashboard({
 	const hostFetch = (url: string, options: RequestInit = {}) =>
 		monitoredFetch(url, { ...options, headers: { ...options.headers, "x-host-token": hostToken } });
 
-	const [state, setState] = useState<AuctionState>(initialState);
-	const [bidHistory, setBidHistory] = useState<Bid[]>(initialState.recentBids ?? []);
+	const { state, status, secondsUntilNext, skipBreak } = useAuction(eventId, initialState);
 	const [timeRemaining, setTimeRemaining] = useState<number | null>(null);
-	const [refreshCountdown, setRefreshCountdown] = useState<number | null>(null);
 	const [isPaused, setIsPaused] = useState(false);
 	const [isMobile, setIsMobile] = useState(false);
 	const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
@@ -82,18 +32,14 @@ export function PresenterDashboard({
 	const [isSubmittingBid, setIsSubmittingBid] = useState(false);
 const [sidebarWidth, setSidebarWidth] = useState<number>(600); // Default width in pixels
 const [isResizing, setIsResizing] = useState(false);
-const [showNextTeamPreview, setShowNextTeamPreview] = useState(false);
-const [wsStatus, setWsStatus] = useState<ConnectionStatus>("connecting");
 const [inviteLinks, setInviteLinks] = useState<Array<{ playerId: string; name: string; handle?: string | null; token: string }>>([]);
 const [loadingInvites, setLoadingInvites] = useState(false);
 const [showInviteLinks, setShowInviteLinks] = useState(false);
+const [copiedHostLink, setCopiedHostLink] = useState(false);
 const [copiedPlayerId, setCopiedPlayerId] = useState<string | null>(null);
-const wsConnectionRef = useRef<ReturnType<typeof connectWs> | null>(null);
 const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
-const refreshCountdownRef = useRef<NodeJS.Timeout | null>(null);
 const resizeStartXRef = useRef<number>(0);
 const resizeStartWidthRef = useRef<number>(0);
-const tempIdRef = useRef(0);
 const buzzerPlayedRef = useRef<boolean>(false);
 const warningPlayedRef = useRef<boolean>(false);
 const currentLotIdRef = useRef<string | null>(null);
@@ -132,21 +78,17 @@ const currentLotIdRef = useRef<string | null>(null);
 		const update = () => setIsMobile(mq.matches);
 		update();
 		if (mq.addEventListener) mq.addEventListener("change", update);
-		// eslint-disable-next-line deprecation/deprecation
 		else mq.addListener(update);
 		return () => {
 			if (mq.removeEventListener) mq.removeEventListener("change", update);
-			// eslint-disable-next-line deprecation/deprecation
 			else mq.removeListener(update);
 		};
 	}, []);
 	
-	// Find next pending team (only used when showNextTeamPreview is true)
-	const nextPendingLot = useMemo(() => {
-		if (!showNextTeamPreview) return null;
-		return state.lots.find((l) => l.status === "pending") ?? null;
-	}, [state.lots, showNextTeamPreview]);
-	
+	// Preview the next team once the break after a sale is over
+	const nextPendingLot =
+		secondsUntilNext === null && currentLot?.status === "pending" && state.soldLots.length > 0 ? currentLot : null;
+
 	// Check if all teams are sold (all lots have status "sold")
 	const allTeamsSold = useMemo(() => {
 		return state.lots.length > 0 && state.lots.every((lot) => lot.status === "sold");
@@ -156,7 +98,7 @@ const currentLotIdRef = useRef<string | null>(null);
 		? state.players.find((p) => p.id === currentLot.highBidderId)?.name ?? "Unknown"
 		: null;
 	
-	const isIntermission = refreshCountdown !== null;
+	const isIntermission = secondsUntilNext !== null;
 
 	// Reset bid input when lot changes
 	useEffect(() => {
@@ -235,290 +177,6 @@ const currentLotIdRef = useRef<string | null>(null);
 		};
 	}, [currentLot?.closesAt, currentLot?.status, currentLot?.pausedAt]);
 
-	// WebSocket connection with reconnection
-	useEffect(() => {
-		fetch("/api/ws").finally(() => {
-			wsConnectionRef.current = connectWs(
-				eventId,
-				(msg: Message) => {
-				if (msg.type === "bid_placed") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						// Only process if this is for the current open lot
-						if (!prev.currentLot || prev.currentLot.id !== payload.lotId || prev.currentLot.status !== "open") {
-							return prev;
-						}
-
-						const updatedLots = prev.lots.map((l) =>
-							l.id === payload.lotId
-								? {
-										...l,
-										currentBidCents: payload.amountCents,
-										highBidderId: payload.playerId,
-										// If there's an accepted bidder, update it to the new high bidder
-										acceptedBidderId: l.acceptedBidderId ? payload.playerId : l.acceptedBidderId,
-										closesAt: payload.closesAt ?? l.closesAt,
-									}
-								: l,
-						);
-						const updatedCurrentLot = {
-							...prev.currentLot,
-							currentBidCents: payload.amountCents,
-							highBidderId: payload.playerId,
-							// If there's an accepted bidder, update it to the new high bidder
-							acceptedBidderId: prev.currentLot.acceptedBidderId ? payload.playerId : prev.currentLot.acceptedBidderId,
-							closesAt: payload.closesAt ?? prev.currentLot.closesAt,
-						};
-						return {
-							...prev,
-							lots: updatedLots,
-							currentLot: updatedCurrentLot,
-							recentBids: [
-								{
-									id: `temp-${Date.now()}-${tempIdRef.current++}`,
-									lotId: payload.lotId,
-									playerId: payload.playerId,
-									playerName: prev.players.find((p) => p.id === payload.playerId)?.name ?? "Unknown",
-									amountCents: payload.amountCents,
-									createdAt: new Date().toISOString(),
-									teamName: prev.currentLot.team.name,
-								},
-								...prev.recentBids.slice(0, 49),
-							],
-						};
-					});
-
-					setBidHistory((prev) => [
-						{
-							id: `hist-${Date.now()}`,
-							lotId: payload.lotId,
-							playerId: payload.playerId,
-							playerName: state.players.find((p) => p.id === payload.playerId)?.name ?? "Unknown",
-							amountCents: payload.amountCents,
-							createdAt: new Date().toISOString(),
-							teamName: state.currentLot?.team.name ?? "",
-						},
-						...prev,
-					]);
-				}
-				if (msg.type === "lot_sold") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						const updatedLots = prev.lots.map((l) =>
-							l.id === payload.lotId ? { ...l, status: "sold" as const } : l,
-						);
-						
-						// Find next lot (use nextLotId from payload if available, otherwise find first pending)
-						const nextLot = payload.nextLotId 
-							? updatedLots.find((l) => l.id === payload.nextLotId) ?? null
-							: updatedLots.find((l) => l.status === "pending") ?? null;
-						
-						// Add sold lot to soldLots array
-						const soldLot: SoldLot = {
-							lotId: payload.lotId,
-							teamName: payload.teamName ?? prev.currentLot?.team.name ?? "Unknown",
-							playerId: payload.playerId,
-							playerName: payload.playerName ?? prev.players.find((p) => p.id === payload.playerId)?.name ?? "Unknown",
-							amountCents: payload.amountCents,
-							soldAt: new Date().toISOString(),
-						};
-						
-						const updatedSoldLots = [soldLot, ...(prev.soldLots ?? [])];
-						
-						// Clear recent bids (only keep bids for current lot if it's open)
-						const clearedBids = nextLot && nextLot.status === "open" 
-							? prev.recentBids.filter((b) => b.lotId === nextLot.id)
-							: [];
-						
-						// Check if there's a pending lot that's not the current lot
-						const nextPending = updatedLots.find((l) => l.status === "pending" && l.id !== nextLot?.id);
-						
-						// If next lot is pending, keep currentLot as the sold lot until countdown finishes
-						// Otherwise, set currentLot to nextLot immediately
-						const shouldWaitForCountdown = nextLot?.status === "pending" && nextPending;
-						const soldLotState =
-							updatedLots.find((l) => l.id === payload.lotId) ??
-							(prev.currentLot && prev.currentLot.id === payload.lotId
-								? { ...prev.currentLot, status: "sold" as const }
-								: null);
-						
-						const updatedState = {
-							...prev,
-							lots: updatedLots,
-							// Keep showing the sold lot (as sold) if we're waiting for countdown, otherwise show next lot
-							currentLot: shouldWaitForCountdown ? soldLotState : nextLot,
-							recentBids: clearedBids,
-							soldLots: updatedSoldLots,
-						};
-						
-						// Start countdown if next lot is pending (not automatically opened)
-						if (shouldWaitForCountdown) {
-							// Clear any existing countdown
-							if (refreshCountdownRef.current) {
-								clearInterval(refreshCountdownRef.current);
-							}
-							
-							// Hide preview until countdown finishes
-							setShowNextTeamPreview(false);
-							
-							// Start intermission countdown (defaults to 30s)
-							const intermissionSeconds = prev.ruleSet?.intermissionSeconds ?? 30;
-							setRefreshCountdown(intermissionSeconds);
-							refreshCountdownRef.current = setInterval(() => {
-								setRefreshCountdown((prev) => {
-									if (prev === null || prev <= 1) {
-										if (refreshCountdownRef.current) {
-											clearInterval(refreshCountdownRef.current);
-											refreshCountdownRef.current = null;
-										}
-										// Update currentLot to next pending lot and show preview when countdown finishes
-										setState((prevState) => {
-											const nextPendingLot = prevState.lots.find((l) => l.status === "pending");
-											return {
-												...prevState,
-												currentLot: nextPendingLot ?? null,
-											};
-										});
-										setShowNextTeamPreview(true);
-										return null;
-									}
-									return prev - 1;
-								});
-							}, 1000);
-						} else {
-							// Clear countdown if next lot is already open
-							if (refreshCountdownRef.current) {
-								clearInterval(refreshCountdownRef.current);
-								refreshCountdownRef.current = null;
-							}
-							setRefreshCountdown(null);
-							// Don't show preview if next lot is already open
-							setShowNextTeamPreview(false);
-						}
-						
-						return updatedState;
-					});
-				}
-				if (msg.type === "lot_opened") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						const updatedLots = prev.lots.map((l) =>
-							l.id === payload.lotId
-								? {
-										...l,
-										status: "open" as const,
-										closesAt: payload.closesAt ?? l.closesAt,
-										openedAt: new Date().toISOString(),
-										acceptedBidderId: null, // Clear accepted bidder when opening
-										pausedAt: null, // Reset pause state when opening new lot
-										pauseDurationSeconds: 0,
-									}
-								: l,
-						);
-						const newCurrentLot = updatedLots.find((l) => l.id === payload.lotId) ?? null;
-						// Clear recent bids when opening a new lot
-						return {
-							...prev,
-							lots: updatedLots,
-							currentLot: newCurrentLot,
-							recentBids: [],
-						};
-					});
-					
-					// Clear countdown when a lot is opened
-					if (refreshCountdownRef.current) {
-						clearInterval(refreshCountdownRef.current);
-						refreshCountdownRef.current = null;
-					}
-					setRefreshCountdown(null);
-					
-					// Hide next team preview when a new lot is opened
-					setShowNextTeamPreview(false);
-				}
-				if (msg.type === "bid_accepted") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						const updatedLots = prev.lots.map((l) =>
-							l.id === payload.lotId
-								? {
-										...l,
-										acceptedBidderId: payload.playerId,
-									}
-								: l,
-						);
-						const updatedCurrentLot =
-							prev.currentLot && prev.currentLot.id === payload.lotId
-								? {
-										...prev.currentLot,
-										acceptedBidderId: payload.playerId,
-									}
-								: prev.currentLot;
-						return {
-							...prev,
-							lots: updatedLots,
-							currentLot: updatedCurrentLot,
-						};
-					});
-				}
-				if (msg.type === "undo_last") {
-					const payload = msg.payload as any;
-					// Refetch state to get updated lot status and bids
-					fetch(`/api/events/${eventId}/state`)
-						.then((res) => res.json())
-						.then((newState) => {
-							setState({
-								event: newState.event,
-								ruleSet: newState.ruleSet,
-								players: newState.players,
-								lots: newState.lots,
-								currentLot: newState.currentLot,
-								recentBids: newState.recentBids,
-								soldLots: newState.soldLots,
-							});
-						})
-						.catch((err) => console.error("Failed to refetch state after undo:", err));
-				}
-				if (msg.type === "timer_paused" || msg.type === "timer_resumed") {
-					const payload = msg.payload as any;
-					setState((prev) => {
-						const updatedLots = prev.lots.map((l) =>
-							l.id === payload.lotId
-								? {
-										...l,
-										pausedAt: payload.pausedAt,
-										closesAt: payload.closesAt ?? l.closesAt,
-										pauseDurationSeconds: payload.pauseDurationSeconds ?? l.pauseDurationSeconds,
-									}
-								: l,
-						);
-						const updatedCurrentLot =
-							prev.currentLot && prev.currentLot.id === payload.lotId
-								? {
-										...prev.currentLot,
-										pausedAt: payload.pausedAt,
-										closesAt: payload.closesAt ?? prev.currentLot.closesAt,
-										pauseDurationSeconds: payload.pauseDurationSeconds ?? prev.currentLot.pauseDurationSeconds,
-									}
-								: prev.currentLot;
-						return {
-							...prev,
-							lots: updatedLots,
-							currentLot: updatedCurrentLot,
-						};
-					});
-				}
-			});
-		});
-
-		return () => {
-			wsConnectionRef.current?.close();
-			if (refreshCountdownRef.current) {
-				clearInterval(refreshCountdownRef.current);
-				refreshCountdownRef.current = null;
-			}
-		};
-	}, [eventId]);
-
 	// Resize handler
 	useEffect(() => {
 		const handleMouseMove = (e: MouseEvent) => {
@@ -556,7 +214,7 @@ const currentLotIdRef = useRef<string | null>(null);
 
 	const post = async (
 		url: string,
-		body?: any,
+		body?: unknown,
 		opts?: { label?: string; retry?: number },
 	): Promise<boolean> => {
 		const attempt = async (): Promise<{ ok: boolean; error?: string }> => {
@@ -621,6 +279,17 @@ const currentLotIdRef = useRef<string | null>(null);
 			setTimeout(() => setCopiedPlayerId((prev) => (prev === playerId ? null : prev)), 1500);
 		} catch {
 			alert(url);
+		}
+	};
+
+	const copyHostLink = async () => {
+		const url = `${window.location.origin}${presenterHref(eventId, hostToken)}`;
+		try {
+			await navigator.clipboard.writeText(url);
+			setCopiedHostLink(true);
+			setTimeout(() => setCopiedHostLink(false), 1500);
+		} catch {
+			alert("Could not copy the host link. Allow clipboard access and try again.");
 		}
 	};
 
@@ -698,8 +367,7 @@ const currentLotIdRef = useRef<string | null>(null);
 				return;
 			}
 
-			// State will be updated via WebSocket broadcast
-			// No need to manually update here
+			// The next poll brings the new state
 		} catch (err) {
 			console.error("Error toggling pause:", err);
 			alert("Failed to pause/resume timer");
@@ -753,12 +421,12 @@ const currentLotIdRef = useRef<string | null>(null);
 				fontFamily: "system-ui, -apple-system, sans-serif",
 			}}
 		>
-			{/* WebSocket Reconnection Banner */}
-			{(wsStatus === "reconnecting" || wsStatus === "disconnected") && (
+			{/* Reconnection banner */}
+			{status === "reconnecting" && (
 				<div
 					style={{
 						padding: "12px 24px",
-						backgroundColor: wsStatus === "reconnecting" ? "#f59e0b" : "#ef4444",
+						backgroundColor: "#f59e0b",
 						color: "#000",
 						textAlign: "center",
 						fontSize: "14px",
@@ -784,7 +452,7 @@ const currentLotIdRef = useRef<string | null>(null);
 							strokeLinejoin="round"
 						/>
 					</svg>
-					{wsStatus === "reconnecting" ? "Reconnecting..." : "Disconnected"}
+					{"Reconnecting..."}
 				</div>
 			)}
 			<AuctionTimeline
@@ -820,6 +488,14 @@ const currentLotIdRef = useRef<string | null>(null);
 					</h1>
 					<div style={{ marginTop: "8px", fontSize: "14px", color: "#888", textTransform: "uppercase", letterSpacing: "0.5px", display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
 						<span>Host Dashboard</span>
+						<button
+							type="button"
+							onClick={copyHostLink}
+							title="Your private key to run this auction from another device. Do not share it."
+							style={{ background: "none", border: "1px solid #444", borderRadius: "6px", color: "#aaa", fontSize: "12px", padding: "4px 8px", cursor: "pointer" }}
+						>
+							{copiedHostLink ? "Copied" : "Copy host link"}
+						</button>
 						<a
 							href={audienceHref(eventId)}
 							target="_blank"
@@ -1008,13 +684,13 @@ const currentLotIdRef = useRef<string | null>(null);
 					{/* Timer */}
 					<div>
 						<div style={{ fontSize: "12px", color: "#888", marginBottom: "8px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-							{refreshCountdown !== null ? "Next Team In" : "Time Remaining"}
+							{secondsUntilNext !== null ? "Next Team In" : "Time Remaining"}
 						</div>
 						<div
 							style={{
 								fontSize: "64px",
 								fontWeight: 700,
-								color: refreshCountdown !== null 
+								color: secondsUntilNext !== null 
 									? "#4ade80" 
 									: timeRemaining !== null && timeRemaining < 10 
 										? "#ef4444" 
@@ -1023,12 +699,12 @@ const currentLotIdRef = useRef<string | null>(null);
 								fontVariantNumeric: "tabular-nums",
 							}}
 						>
-							{refreshCountdown !== null ? `${refreshCountdown}s` : formatTime(timeRemaining)}
+							{secondsUntilNext !== null ? `${secondsUntilNext}s` : formatTime(timeRemaining)}
 						</div>
 					</div>
 
 					{/* Up Next Preview - Only show after countdown finishes, hide when lot is open */}
-					{showNextTeamPreview && nextPendingLot && currentLot?.status !== "open" && refreshCountdown === null && (
+					{nextPendingLot && (
 						<div
 							style={{
 								padding: "16px",
@@ -1399,22 +1075,10 @@ const currentLotIdRef = useRef<string | null>(null);
 									>
 										<div style={{ fontWeight: 700, marginBottom: "6px" }}>Intermission</div>
 										<div style={{ color: "#a3a3a3", marginBottom: "10px" }}>
-											Next team available in <span style={{ color: "#f59e0b", fontWeight: 700 }}>{refreshCountdown}s</span>
+											Next team available in <span style={{ color: "#f59e0b", fontWeight: 700 }}>{secondsUntilNext}s</span>
 										</div>
 										<button
-											onClick={() => {
-												// End countdown early and move to next pending lot
-												if (refreshCountdownRef.current) {
-													clearInterval(refreshCountdownRef.current);
-													refreshCountdownRef.current = null;
-												}
-												setRefreshCountdown(null);
-												setState((prevState) => {
-													const nextPendingLot = prevState.lots.find((l) => l.status === "pending") ?? null;
-													return { ...prevState, currentLot: nextPendingLot };
-												});
-												setShowNextTeamPreview(true);
-											}}
+											onClick={skipBreak}
 											style={{
 												padding: "10px 14px",
 												backgroundColor: "#2a2a2a",

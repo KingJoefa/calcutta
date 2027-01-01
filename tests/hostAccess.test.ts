@@ -6,7 +6,6 @@ const { db } = await vi.hoisted(async () => {
 	return { db: createAuctionDb() };
 });
 vi.mock("@/lib/prisma", () => ({ prisma: db.prisma }));
-vi.mock("@/server/wsServer", () => ({ getWsServer: () => ({ broadcast: () => {} }) }));
 
 import { POST as openRoute } from "../src/app/api/lots/[lotId]/open/route";
 import { POST as bidRoute } from "../src/app/api/lots/[lotId]/bid/route";

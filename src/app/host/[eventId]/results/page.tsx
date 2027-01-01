@@ -1,14 +1,16 @@
 import { prisma } from "../../../../lib/prisma";
+import { HostKeyKeeper } from "../../../../components/HostKeyKeeper";
 import { ResultsDashboard } from "../../../../components/ResultsDashboard";
 import { buildOwnerBreakdown, buildResultsSummary, buildTopSales } from "../../../../lib/results";
 import { audienceHref, presenterHref, resultsHref, type Invite } from "../../../../lib/auctionLinks";
 import { readHostKey } from "../../../../lib/hostAccess";
+import { settleEvent } from "../../../../lib/settlement";
 import { validatePlayerToken } from "../../../../lib/playerToken";
 
 export const dynamic = "force-dynamic";
 
 async function getResultsData(eventId: string) {
-	const [event, players, lots, sales, ledger, bidsAgg] = await prisma.$transaction([
+	const [event, players, lots, sales, ledger, bidsAgg, teamResults] = await prisma.$transaction([
 		prisma.event.findUnique({
 			where: { id: eventId },
 			include: { ruleSet: true },
@@ -29,6 +31,7 @@ async function getResultsData(eventId: string) {
 			where: { eventId },
 			_sum: { amountCents: true },
 		}),
+		prisma.teamResult.findMany({ where: { eventId } }),
 	]);
 
 	if (!event) return null;
@@ -60,7 +63,9 @@ async function getResultsData(eventId: string) {
 
 	return {
 		event,
-		ruleSet: event.ruleSet,
+		settlement: settleEvent({ ruleSet: event.ruleSet, sales, ledger, teamResults }),
+		playerNames: Object.fromEntries(players.map((p) => [p.id, p.name])),
+		teams: lots.map((lot) => ({ id: lot.team.id, name: lot.team.name })),
 		summary,
 		owners,
 		topSales,
@@ -89,17 +94,25 @@ export default async function ResultsPage({
 			? { playerId: player, token }
 			: null;
 
+	const { settlement } = data;
+	const ownHref = resultsHref(eventId, hostToken ? { hostToken } : invite);
 	return (
+		<>
+		<HostKeyKeeper eventId={eventId} hostToken={hostToken} />
 		<ResultsDashboard
 			auctionHref={hostToken ? presenterHref(eventId, hostToken) : audienceHref(eventId, invite)}
-			resultsHref={resultsHref(eventId, hostToken ? { hostToken } : invite)}
+			resultsHref={ownHref}
+			hostToken={hostToken}
+			settlement={settlement}
+			playerNames={data.playerNames}
+			teams={data.teams}
 			eventId={eventId}
 			eventName={data.event.name}
 			summary={data.summary}
 			owners={data.owners}
 			topSales={data.topSales}
-			roundAllocations={(data.ruleSet?.roundAllocations as any) ?? {}}
 			allTeams={data.allTeams}
 		/>
+		</>
 	);
 }
