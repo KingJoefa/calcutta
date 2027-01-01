@@ -1,0 +1,154 @@
+.team {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  container-type: inline-size;
+  padding: 16px 20px 22px;
+  background: var(--team);
+  color: #fff;
+  animation: wipe 380ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes wipe {
+  from {
+    clip-path: polygon(0 0, 0 0, -30% 100%, 0 100%);
+  }
+  to {
+    clip-path: polygon(0 0, 130% 0, 100% 100%, 0 100%);
+  }
+}
+
+.seed {
+  position: absolute;
+  z-index: -1;
+  right: -0.08em;
+  bottom: -0.16em;
+  font-size: clamp(9rem, 46cqw, 17rem);
+  line-height: 0.8;
+  color: #ffffff21;
+}
+
+.team::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 9% 0 auto;
+  width: 12px;
+  background: var(--accent);
+  transform: skewX(var(--slant));
+}
+
+.team::after {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0 -30% 0 calc(91% - 4px);
+  background: #ffffff1a;
+  transform: skewX(var(--slant));
+}
+
+.teamTop {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-weight: 700;
+  min-height: 24px;
+  padding-right: 15%;
+}
+
+.name {
+  margin-top: 8px;
+  padding-right: 13%;
+  font-size: clamp(1.75rem, calc(78cqw / (var(--longest) * 0.64)), var(--name-max, 4.5rem));
+  line-height: 0.9;
+  animation: arrive 420ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+@keyframes arrive {
+  from {
+    transform: translateX(-60px);
+    opacity: 0;
+  }
+}
+
+.clock {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 16px;
+  transition: background-color 150ms;
+}
+
+.clockLabel {
+  font-weight: 700;
+  color: var(--mute);
+}
+
+.digits {
+  display: flex;
+  font-size: var(--clock-size, clamp(5.5rem, 34vw, 9rem));
+  line-height: 0.92;
+}
+
+.digits > span {
+  width: 0.59em;
+  text-align: center;
+}
+
+.digits > .colon {
+  width: 0.3em;
+}
+
+.urgent {
+  background: var(--hot);
+  color: var(--on-hot);
+}
+
+.urgent .clockLabel {
+  color: var(--on-hot);
+}
+
+.slab {
+  position: relative;
+  isolation: isolate;
+  color: var(--on-slab);
+  margin-right: 26px;
+}
+
+.slab::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 -30px;
+  background: var(--slab);
+  transform: skewX(var(--slant));
+}
+
+.slabIn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 62px;
+  padding: 6px 22px 6px 20px;
+  animation: land 260ms cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.leader {
+  font-weight: 700;
+  font-size: 1.125rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.price {
+  font-size: 2.625rem;
+  flex: none;
+}
+
+@keyframes land {
+  from {
+    transform: translateX(-40px);
+  }
+}

@@ -1,0 +1,17 @@
+.message {
+  display: grid;
+  gap: 20px;
+  justify-items: start;
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 48px 20px 64px;
+}
+
+.message h1 {
+  font-size: clamp(3rem, 13vw, 6rem);
+}
+
+.message p {
+  font-size: 1.1875rem;
+  max-width: 48ch;
+}

@@ -1,0 +1,23 @@
+/* Draft Night: a live sports broadcast. Football, and the default for everything else. See docs/design/kits.md */
+[data-kit="draft-night"] {
+  --ground: #0b0c10;
+  --panel: #15171e;
+  --raise: #262a35;
+  --line: #3b404e;
+  --edge: #7d8496; /* field borders: 3:1 on --panel */
+  --ink: #ffffff;
+  --mute: #b9bfcc;
+  --hot: #ff4a1c; /* act now */
+  --on-hot: #0b0c10;
+  --slab: #ffffff; /* the price slab */
+  --on-slab: #0b0c10;
+  --good: #5fe39a;
+  --bad: #ff9a80;
+
+  --display: var(--font-display), "Arial Black", sans-serif;
+  --body: var(--font-body), system-ui, sans-serif;
+  --display-style: italic;
+  --display-weight: 800;
+  --display-case: uppercase;
+  --slant: -13deg;
+}
